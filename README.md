@@ -30,8 +30,8 @@ This optional build caches the audited let-go SHA from
 [`config/let-go-native.sha`](config/let-go-native.sha). Browser CI and Pages
 continue to use v1.13.0. See [native builds](docs/native-builds.md) for requirements,
 measurements, and compiler limitations.
-[Profiling, October 2026](docs/profiling-2026-10.md) has where each demo spends its
-time natively and in the browser, with stock Go and TinyGo builds.
+[Profiling, October 2026](docs/profiling-2026-10.md) has where each demo spent its
+time natively and in the browser on the bytecode VM, before the pages were lowered.
 
 ## Demos
 

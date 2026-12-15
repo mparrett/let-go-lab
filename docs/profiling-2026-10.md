@@ -6,6 +6,14 @@ ratios rather than the absolute numbers. (The September figures in
 [`experiments/aot`](../experiments/aot) came from an Apple M2 and are 2–3×
 faster across the board; that gap is the machine, see below.)
 
+**Since then (2026-12-15):** these pages were all built with plain `lg -w`,
+so they ran the bytecode VM. `lg compile -w` (nooga/let-go#1134) now links a
+demo's lowered Go into the page, and the Pages site serves that build (#60),
+with TinyGo 0.45.0 as the default. Pathtrace (#61) and ptcanvas (#63) also
+got type hints that keep their hot loops native. The browser figures below
+are the VM baseline those changes are measured against; for current numbers
+see [native builds](native-builds.md).
+
 ## Native VM: no regression since v1.13.0
 
 Each demo's headless bench (`lg demos/<name>/<name>.lg </dev/null`), let-go
