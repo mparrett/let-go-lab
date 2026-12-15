@@ -17,13 +17,28 @@
   }
   if (!window.isSecureContext || !("serviceWorker" in navigator)) return;
   var n = parseInt(u.searchParams.get(KEY) || "0", 10);
-  if (n >= MAX) return;   // give up; bundle runs output-only
+  if (n >= MAX) {
+    // Give up for this load; the bundle runs output-only. Drop the counter
+    // from the address, so a refresh, bookmark or shared link tries again.
+    u.searchParams.delete(KEY);
+    history.replaceState(null, "", u.href);
+    return;
+  }
+  // This page is about to be replaced, so stop parsing it: the bundle must not
+  // boot here. A program that renders without yielding (pathtrace, ptcanvas)
+  // would hold the main thread, and the reload below would never run. WebKit
+  // activates the worker slowly enough to hit that; Chromium usually does not.
+  window.stop();
+  u.searchParams.set(KEY, String(n + 1));
+  var reload = function () { location.replace(u.href); };
   navigator.serviceWorker.register("coi-serviceworker.js").then(function () {
-    u.searchParams.set(KEY, String(n + 1));
-    var reload = function () { location.replace(u.href); };
     if (navigator.serviceWorker.controller) { reload(); return; }
     navigator.serviceWorker.addEventListener("controllerchange", reload, { once: true });
     setTimeout(reload, 2000);   // fallback if controllerchange doesn't fire
-  }).catch(function () {});
+  }).catch(function () {
+    // No worker, so no isolation: reload past the retries and run output-only.
+    u.searchParams.set(KEY, String(MAX));
+    reload();
+  });
 })();
 </script>
