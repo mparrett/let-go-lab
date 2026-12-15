@@ -17,7 +17,13 @@
   }
   if (!window.isSecureContext || !("serviceWorker" in navigator)) return;
   var n = parseInt(u.searchParams.get(KEY) || "0", 10);
-  if (n >= MAX) return;   // give up; bundle runs output-only
+  if (n >= MAX) {
+    // Give up for this load; the bundle runs output-only. Drop the counter
+    // from the address, so a refresh, bookmark or shared link tries again.
+    u.searchParams.delete(KEY);
+    history.replaceState(null, "", u.href);
+    return;
+  }
   // This page is about to be replaced, so stop parsing it: the bundle must not
   // boot here. A program that renders without yielding (pathtrace, ptcanvas)
   // would hold the main thread, and the reload below would never run. WebKit
