@@ -98,11 +98,11 @@ jobs:
       - name: Build Pages site
         run: scripts/build-pages.sh
 
-      - name: Install Playwright (chromium)
+      - name: Install Playwright (chromium, webkit)
         run: |
           python -m pip install --upgrade pip
           pip install playwright
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps chromium webkit
 
       - name: Smoke-test the site (header-free, project subpath)
         run: python3 test/pages_site_test.py _site

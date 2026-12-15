@@ -66,9 +66,10 @@ def check_index(browser, base):
     print("PASS: index redirects old root start-view links to mandelbrot/")
 
 
-def check_demo(browser, base, demo):
+def check_demo(browser, base, demo, device=None):
     url = f"{base}{demo}/"
-    context = browser.new_context(viewport={"width": 1280, "height": 900})
+    engine = browser.browser_type.name
+    context = browser.new_context(**(device or {"viewport": {"width": 1280, "height": 900}}))
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -90,7 +91,7 @@ def check_demo(browser, base, demo):
                 assert response.status == 200, href
         switch = f", switcher links {len(links)} variants"
     context.close()
-    print(f"PASS: {demo}: isolated by its own service worker, boots without page errors{switch}")
+    print(f"PASS: {demo} ({engine}): isolated by its own service worker, boots without page errors{switch}")
 
 
 def main():
@@ -105,15 +106,21 @@ def main():
             with urlopen(base) as response:
                 assert not response.headers.get("Cross-Origin-Opener-Policy")
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
-                try:
-                    check_index(browser, base)
-                    for demo in DEMOS:
-                        check_demo(browser, base, demo)
-                        for variant in VARIANTS.get(demo, []):
-                            check_demo(browser, base, f"{demo}/{variant}")
-                finally:
-                    browser.close()
+                # WebKit as an iPhone too: it activates the service worker slowly
+                # enough that a page which boots before its isolation reload can
+                # starve it, which a phone hit and a desktop run missed.
+                for engine, device in ((playwright.chromium, None),
+                                       (playwright.webkit, playwright.devices["iPhone 15"])):
+                    browser = engine.launch(headless=True)
+                    try:
+                        if engine is playwright.chromium:
+                            check_index(browser, base)
+                        for demo in DEMOS:
+                            check_demo(browser, base, demo, device)
+                            for variant in VARIANTS.get(demo, []):
+                                check_demo(browser, base, f"{demo}/{variant}", device)
+                    finally:
+                        browser.close()
         finally:
             server.shutdown()
             server.server_close()
