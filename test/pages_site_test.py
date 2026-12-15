@@ -23,6 +23,10 @@ except ImportError:
     sys.exit(77)
 
 DEMOS = ["mandelbrot", "mandelbrot-sixel", "pathtrace", "ptcanvas", "microgpt"]
+# Build variants under each demo's directory (scripts/build-pages.sh): every
+# page but microgpt has a stock-Go build, and mandelbrot a VM build too.
+VARIANTS = {"mandelbrot": ["go", "vm"], "mandelbrot-sixel": ["go"],
+            "pathtrace": ["go"], "ptcanvas": ["go"]}
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -74,8 +78,19 @@ def check_demo(browser, base, demo):
     assert worker == f"{url}coi-serviceworker.js", worker
     page.wait_for_timeout(5000)   # let the program boot and draw
     assert not errors, errors
+    switch = ""
+    if demo.split("/")[0] in VARIANTS:
+        links = page.evaluate("""[...document.querySelectorAll('#lab-variants a')]
+            .map(a => [a.href, a.hasAttribute('aria-current')])""")
+        top = demo.split("/")[0]
+        assert len(links) == 1 + len(VARIANTS[top]), links
+        assert [h for h, current in links if current] == [url], links
+        for href, _ in links:
+            with urlopen(href) as response:
+                assert response.status == 200, href
+        switch = f", switcher links {len(links)} variants"
     context.close()
-    print(f"PASS: {demo}: isolated by its own service worker, boots without page errors")
+    print(f"PASS: {demo}: isolated by its own service worker, boots without page errors{switch}")
 
 
 def main():
@@ -95,6 +110,8 @@ def main():
                     check_index(browser, base)
                     for demo in DEMOS:
                         check_demo(browser, base, demo)
+                        for variant in VARIANTS.get(demo, []):
+                            check_demo(browser, base, f"{demo}/{variant}")
                 finally:
                     browser.close()
         finally:

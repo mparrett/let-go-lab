@@ -41,21 +41,27 @@ concurrency:
 # c0a93f0 (let-go main) since 2026-11-14, deliberately a SHA again. The trap above
 # was a SHA nobody revisited, so this one moves together with
 # config/let-go-native.sha, and each bump notes its date here.
+#
+# 9a1416fc (let-go main) since 2026-12-14: the first pin with lg compile -w
+# (nooga/let-go#1134), which the pages now build with.
 
 env:
-  # Build the pages with TinyGo instead of the stock Go toolchain: about twice
-  # as fast in the browser and a third of the download (docs/profiling-2026-10.md).
-  # Pinned like let-go's own CI; -opt=2 trades a little size for speed.
-  TINYGO_VERSION: 0.42.0
+  # Each demo's default page is a TinyGo build: about twice as fast in the
+  # browser as stock Go and a third of the download (docs/profiling-2026-10.md).
+  # build-pages.sh picks the toolchain per variant (each demo also gets a
+  # stock-Go page), so these two env vars only reach microgpt's build.
+  # Same TinyGo as let-go's own CI; -opt=2 trades a little size for speed.
+  TINYGO_VERSION: 0.45.0
   LETGO_USE_TINYGO: '1'
   LETGO_TINYGO_OPT: '2'
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    # A TinyGo page build takes 4-5 minutes, and there are five (mandelbrot and
-    # its sixel variant, pathtrace, ptcanvas, microgpt).
-    timeout-minutes: 60
+    # A TinyGo page build takes 4-5 minutes, and there are six (mandelbrot, its
+    # sixel variant and its VM variant, pathtrace, ptcanvas, microgpt), plus four
+    # faster stock-Go pages.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 

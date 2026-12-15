@@ -7,7 +7,7 @@ Go live in `dist/native/`. These are complete programs; the separate
 driver.
 
 The native compiler is pinned by [`config/let-go-native.sha`](../config/let-go-native.sha)
-to `c0a93f0dbac14b593f1e1498649dcce990ad072d`. The first build fetches that SHA
+to `9a1416fc2001d66123923cd82df08af2e1602e46`. The first build fetches that SHA
 into `.cache/let-go-native/<sha>` and runs upstream's `make build`, including its
 smoke gates. It needs Git, Make, Go 1.27.1 or newer, and network access for the
 first runtime/module downloads. Microgpt also fetches its hash-checked reference
