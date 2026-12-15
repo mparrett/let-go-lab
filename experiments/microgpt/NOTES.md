@@ -74,8 +74,9 @@ and the weighted `choose` (Python's stdlib has them; let-go doesn't), the ordere
 
 ## In the browser
 
-`wasm/build.sh` builds a page with `lg -w`, which runs the bytecode VM
-compiled to wasm. It comes in two modes:
+`wasm/build.sh` builds a page with `lg compile -w`, which links the program
+lowered to Go into the wasm; `MICROGPT_VM=1` builds with `lg -w` instead, on
+the bytecode VM. It comes in two modes:
 
 - `wasm/build.sh --weights weights.txt` bakes in weights trained elsewhere,
   and the page only samples. With weights from a native 1000-step run
@@ -86,7 +87,7 @@ compiled to wasm. It comes in two modes:
 - `wasm/build.sh [steps]` trains in the page (20 steps by default) and then
   samples. Loss and samples match the VM exactly.
 
-`LETGO_USE_TINYGO=1` (with `tinygo` on PATH; let-go's CI pins 0.42.0) builds
+`LETGO_USE_TINYGO=1` (with `tinygo` on PATH; let-go's CI pins 0.45.0) builds
 with TinyGo instead of stock Go, and the script then defaults
 `LETGO_TINYGO_OPT` to 2. Training in headless Chromium, 20 steps, the same lg:
 
@@ -104,10 +105,34 @@ collection), not a build to ship. None of the `lg compile` gains carry over,
 because `-w` doesn't use the lowered Go. A TinyGo build takes 3.5–4.5 minutes,
 against about one for stock Go.
 
+The table above is from the VM build (`lg -w`). Since 2026-12-14 the page is
+built lowered, and sampling is faster for three reasons, measured that day on
+an Apple M2 under heavy load (TinyGo pages, headless Chromium, the same 48
+names in every build):
+
+- `linear` takes a typed `dot` loop when sampling. `sample!` packs each
+  weight row into a `double-array` once per batch, so `dot` lowers to
+  `float64` Go. Training keeps the idiomatic `(vsum (map v* wo x))`, as the
+  workload for making ordinary functional code fast in let-go.
+- The pretrained page never reads a training document. The build derives the
+  alphabet and replaces the corpus with `(shuffle (range n))`, which advances
+  the RNG the same way, so the names do not change. The page is about 138 KB
+  smaller.
+- `lg compile -w` runs the program lowered to Go. Much of `gpt` stays boxed:
+  `v*` and `v+` lower with `int64` params and fall back at their guards
+  (nooga/let-go#551).
+
+| page | load + first 8 names | each later 8 |
+|---|---:|---:|
+| before, VM | ~2030 ms | ~645 ms |
+| `dot` + startup, VM | 550–750 ms | 200–340 ms |
+| `dot` + startup, lowered | 490–690 ms | ~187 ms |
+
 The page needs cross-origin isolation (COOP/COEP), which `scripts/serve.py`
-sets from `harness/serve.json`. `lg -w` embeds no resources and the browser
+sets from `harness/serve.json`. The page embeds no resources and the browser
 passes no arguments, so the script writes a copy of `microgpt.lg` to
-`wasm/gen/` with `input.txt` inlined as a string and the entry point replaced.
+`wasm/gen/` with `input.txt` inlined as a string, and renames the command-line
+`-main` to `cli-main` beside a page `-main` that `lg compile -w` calls.
 
 The weights file is the params' data, one number per line, in params order.
 `weights.txt` here is from `aot/microgpt-native 1000 weights.txt` (loss 2.6057;
