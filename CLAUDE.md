@@ -13,6 +13,7 @@ demos/<name>/        one experiment each: <name>.lg + shell.html (its browser sh
 harness/             reusable browser-shell-for-lg backbone:
                        inject-shell.sh  — bake a client shell into a `lg -w` bundle
                        inline-assets.sh — inline vendored xterm into the shell (offline)
+                       inject-variants.sh — link a Pages build to its siblings (TinyGo/Go, lowered/VM)
                        vendor/          — pinned xterm assets (committed; see its README)
                        serve.json       — COOP/COEP headers (cross-origin isolation)
 scripts/             serve.sh (browser, HTTPS/LAN) · serve.py (stdlib static server)

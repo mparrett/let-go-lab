@@ -78,7 +78,9 @@
     <h1>Lisp in the browser,<br>drawing pictures.</h1>
     <p class="lede">Experiments on <a href="https://github.com/nooga/let-go">let-go</a>, a Clojure dialect
       on a Go bytecode VM. Each demo below is a single <code>.lg</code> file compiled to
-      WebAssembly. It runs in your browser with no install, and the same file runs natively in a terminal.</p>
+      WebAssembly. It runs in your browser with no install, and the same file runs natively in a terminal.
+      The pages run the program lowered to Go (<code>lg compile -w</code>) and built with TinyGo; the
+      switcher in each page's corner loads the stock-Go build, and on mandelbrot the bytecode VM, for comparison.</p>
   </header>
 
   <section class="mosaic" aria-label="Demos">
@@ -132,7 +134,7 @@
   </section>
 
   <footer>
-    Built from <a href="https://github.com/mparrett/let-go-lab">mparrett/let-go-lab</a> with the let-go release it pins.
+    Built from <a href="https://github.com/mparrett/let-go-lab">mparrett/let-go-lab</a> with the let-go commit it pins.
   </footer>
 </main>
 </body>
