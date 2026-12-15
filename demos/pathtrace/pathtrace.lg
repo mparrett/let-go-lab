@@ -394,6 +394,53 @@
        ";width=" (* W DISP) "px;height=" (* H DISP) "px;preserveAspectRatio=1:"
        b64 (char 7)))
 
+;; Where the image sits on screen (column, row), under three status lines.
+(def COL0 2)
+(def IMG-ROW0 6)
+
+;; Kitty graphics protocol (kitty, Ghostty): the frame goes out as raw RGBA,
+;; so no PNG encode. Image id 1 / placement 1 are reused, so each pass replaces
+;; the last in place instead of stacking a new image. Only r (rows) is given; the
+;; terminal derives the width from the aspect ratio. C=1 leaves the cursor where
+;; it was, q=2 suppresses the terminal's OK/error replies (they would otherwise
+;; arrive on stdin as keys). The payload is base64 in chunks of at most 4096
+;; bytes, m=1 on every chunk but the last, as the protocol requires.
+(def KITTY-CHUNK 4096)
+
+(defn kitty-escape [rgba rows]
+  (let [b64 (base64-encode rgba)
+        n (count b64)]
+    (loop [i 0 parts []]
+      (if (>= i n)
+        (apply str parts)
+        (let [j (min n (+ i KITTY-CHUNK))
+              m (if (< j n) 1 0)
+              head (if (zero? i)
+                     (str "a=T,f=32,s=" W ",v=" H ",i=1,p=1,r=" rows ",C=1,q=2,m=" m)
+                     (str "m=" m))]
+          (recur j (conj parts ESC "_G" head ";" (subs b64 i j) ESC "\\")))))))
+
+(def kitty-clear (str ESC "_Ga=d,d=A,q=2" ESC "\\"))
+
+;; Which inline-image protocol to speak. PT_GFX=kitty|iip forces one; otherwise
+;; kitty for Ghostty and kitty (neither shows iTerm2 images), iTerm2 elsewhere.
+(defn gfx-mode []
+  (let [forced (System/getenv "PT_GFX")]
+    (cond
+      (= forced "kitty") :kitty
+      (= forced "iip") :iip
+      (= (System/getenv "TERM_PROGRAM") "ghostty") :kitty
+      (System/getenv "KITTY_WINDOW_ID") :kitty
+      :else :iip)))
+
+;; Rows the kitty image spans: fill the space under the status lines, but no
+;; wider than the terminal (a cell is roughly twice as tall as wide, and the
+;; image is 4:3, so its width is about 8/3 of its rows in columns).
+(defn kitty-rows []
+  (let [[cols rows] (or (term/size) [80 24])]
+    (max 4 (min (- rows IMG-ROW0 2)
+                (quot (* 3 (- cols COL0 1)) 8)))))
+
 ;; Native/headless artifact: write a real out.png. `spit` writes a byte-array
 ;; verbatim.
 (defn write-png-file [path png-bytes]
@@ -402,8 +449,6 @@
 ;; ===========================================================================
 ;; Interaction (mirrors mandelbrot's setup!/teardown!/loop-keys shape)
 ;; ===========================================================================
-(def COL0 2)
-(def IMG-ROW0 6)
 
 (defn setup! []
   (term/raw-mode!)
@@ -413,6 +458,7 @@
   (term/clear))
 
 (defn teardown! []
+  (when (= (gfx-mode) :kitty) (term/write kitty-clear))
   (term/write (str ESC "[?7h" ESC "[?2026l"))  ; autowrap on, and end any open synchronized frame
   (term/show-cursor)
   (term/reset-style)
@@ -424,7 +470,8 @@
 
 (defn status [scene spp]
   (term/move-cursor COL0 2)
-  (term/write (str "pathtrace · let-go · PNG/iTerm-IIP" CLEAR-EOL))
+  (term/write (str "pathtrace · let-go · "
+                   (if (= (gfx-mode) :kitty) "RGBA/kitty" "PNG/iTerm-IIP") CLEAR-EOL))
   (term/move-cursor COL0 3)
   (term/write (str "scene " scene " · " spp " spp · " W "×" H CLEAR-EOL))
   (term/move-cursor COL0 4)
@@ -447,7 +494,23 @@
     (js/emit :status {:scene scene-idx :spp spp :w W :h H
                       :compute compute-ms :present (- (now-ms) t0)})))
 
-(defn show-terminal [scene-idx accum spp compute-ms]
+(defn show-terminal-kitty [scene-idx accum spp compute-ms]
+  (let [t0 (now-ms)
+        rows (kitty-rows)
+        esc (kitty-escape (tonemap-rgba accum spp) rows)
+        encode-ms (- (now-ms) t0)]
+    (term/write begin-sync)
+    (status scene-idx spp)
+    (term/move-cursor COL0 IMG-ROW0)
+    (term/write esc)
+    ;; C=1 left the cursor at the image's corner; the bar goes under the image.
+    (term/move-cursor COL0 (+ IMG-ROW0 rows))
+    (term/write (str ESC "[J"))
+    (term/write (str "compute " compute-ms "ms · encode " encode-ms "ms /pass" CLEAR-EOL))
+    (term/write end-sync)
+    (term/flush)))
+
+(defn show-terminal-iip [scene-idx accum spp compute-ms]
   (let [t0 (now-ms)
         fb (tonemap accum spp)
         png (encode-png W H fb)
@@ -461,6 +524,11 @@
     (term/write (str "\r\n " "compute " compute-ms "ms · encode " encode-ms "ms /pass" CLEAR-EOL))
     (term/write end-sync)
     (term/flush)))
+
+(defn show-terminal [scene-idx accum spp compute-ms]
+  (if (= (gfx-mode) :kitty)
+    (show-terminal-kitty scene-idx accum spp compute-ms)
+    (show-terminal-iip scene-idx accum spp compute-ms)))
 
 (defn show [scene-idx sc cp accum spp compute-ms]
   (if (surface/available?)

@@ -4,6 +4,8 @@
 # wiring differs (this path enters raw mode, the wasm shell feeds keys through
 # xterm). Sixel output is terminal-agnostic.
 #
+# pathtrace picks kitty graphics in Ghostty and kitty, the iTerm2 inline-image
+# protocol elsewhere (PT_GFX=kitty|iip forces one).
 # Sixel demos need a SIXEL-CAPABLE terminal: WezTerm, foot, iTerm2, mlterm,
 # recent xterm (-ti vt340), or recent kitty. Without one you get the status text
 # but no image (the DCS is silently ignored).
