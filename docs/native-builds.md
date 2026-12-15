@@ -55,6 +55,15 @@ loop native. Hinting only `escape` leaves `compute-grid` on a VM fallback.
 Type hints are Clojure metadata; they were already supported before this pin.
 The newer working full-program build is what makes them useful here.
 
+Pathtrace needs the same treatment. Unhinted, let-go infers `hit-sphere`'s
+six float ray components as `int64` (nooga/let-go#551), so its lowered caller
+guards for integers, the guard fails on every call, and each intersection test
+falls back to the VM. Pathtrace now hints them `^double`, and passes its scratch
+arrays as `^doubles` parameters instead of reading the globals, whose array kind
+the lowering does not carry. On 2026-12-14 at let-go `9a1416fc` (Apple M2, light
+load), the native 32-pass run fell from about 15.5 s, no faster than the VM's
+16 s, to about 2 s, with a byte-identical PNG.
+
 On Apple M2 / macOS 26.7.1 / Go 1.27.1, three interleaved native runs of the
 20-frame home-view benchmark gave these medians:
 
