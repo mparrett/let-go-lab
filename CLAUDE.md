@@ -62,7 +62,8 @@ shell, draws sixel: it never attaches one.
 
 - `just play [demo]` — native TUI (needs a sixel-capable terminal)
 - `just native [demo]` — compile mandelbrot, pathtrace, or microgpt to `dist/native/`
-- `just serve [demo] [--port N] [--http]` — browser; HTTPS/LAN if a cert is found
+- `just serve [demo] [--port N] [--http] [--vm] [--tinygo]` — browser, lowered to Go like Pages
+  (`lg compile -w`); `--vm` for the bytecode VM, `--tinygo` for the Pages toolchain; HTTPS/LAN if a cert is found
 - `just reserve [demo]` — re-inject shell + serve, no WASM rebuild (fast shell loop)
 - `just env` — lg version + which let-go this points at
 - `just clean` — remove built bundles
