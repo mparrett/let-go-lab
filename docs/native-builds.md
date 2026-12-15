@@ -108,10 +108,17 @@ with `--letgo-src`. The test refuses optimized Python execution because `-O`
 would disable its parity assertions.
 
 Ptcanvas builds natively since this pin; the previous pin (`49858bd`) emitted an
-invalid type assertion at two native closure call sites. Natively it gains little
-on its alloc-free scalar path (2026-11-13, Apple M2: 3.9 s vs 4.1 s on the VM, against
-6.5 s vs 14.4 s for the allocating vec3 path): `radiance`'s coordinate params
-lower as `int64`, and the loop body stays boxed. Microgpt's explicit loops, type hints,
+invalid type assertion at two native closure call sites. Until 2026-12-14 its
+scalar path gained little natively (2026-11-13, Apple M2: 3.9 s vs 4.1 s on the
+VM, against 6.5 s vs 14.4 s for the allocating vec3 path): `radiance`'s six ray
+components lowered as `int64`, so its caller invoked it through the VM. They are
+now hinted `^double` and the scene arrays are `^doubles` params, and two changes
+skip work without touching the random sequence: the depth cutoff comes before
+the intersection loop, and a sphere with `b <= 0` is rejected before its
+`sqrt`. On 2026-12-14 at let-go `9a1416fc` the native scalar benchmark fell from
+9.9 s to 0.74 s under load, with the same checksums and an identical 4-pass
+RGBA frame on the VM and natively. Math intrinsics (`sqrt`, `sin`, `cos`) and
+`rand` still go through the runtime (nooga/let-go#562). Microgpt's explicit loops, type hints,
 plain-number inference branches, text weights, and profiling hook still address
 open upstream limitations and remain in place.
 

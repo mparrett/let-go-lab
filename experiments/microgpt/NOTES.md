@@ -117,7 +117,8 @@ names in every build):
   is not guaranteed to sample the VM's names (it did on an M2). Wasm has no
   fused multiply-add, and amd64 Go does not fuse, so the page and CI's native
   check are exact. Wrapping the product in `(double ...)` stops the fusion
-  only by boxing the accumulator. Training keeps the idiomatic `(vsum (map v* wo x))`, as the
+  only by boxing the accumulator; nooga/let-go#1182 asks the lowerer to emit
+  `float64(...)` around float products, which would make arm64 exact. Training keeps the idiomatic `(vsum (map v* wo x))`, as the
   workload for making ordinary functional code fast in let-go.
 - The pretrained page never reads a training document. The build derives the
   alphabet and replaces the corpus with `(shuffle (range n))`, which advances

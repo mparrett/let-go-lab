@@ -1,11 +1,11 @@
-;; ptcanvas.lg — allocation-free path tracer, a faithful let-go port of
+;; ptcanvas.lg — scalar path tracer, a faithful let-go port of
 ;; tracer_opt.mjs ("Allocation-free JS PT: scalars only, scene as flat arrays,
 ;; per-depth scratch"). The point: test whether the manual-unboxing trick that
 ;; makes the JS version fast also helps in the let-go interpreter. No vec3 objects
 ;; — every vector is loose scalars threaded through args; the scene is flat
 ;; double-arrays; radiance writes its result into a caller-supplied scratch array
-;; (one per recursion depth) instead of returning a fresh vector. Zero allocation
-;; in the trace loop.
+;; (one per recursion depth) instead of returning a fresh vector.
+;; The runtime can still box numbers and allocate during calls.
 ;;
 ;; Renders the smallpt-style scene (emissive sphere + giant-sphere walls + diffuse
 ;; and mirror spheres) to a <canvas> via the surface seam in the browser; a non-TTY
@@ -31,71 +31,78 @@
 (def R2 (double-array [1.0 1e6 1e6 1e6 1e6 1e6 1e6 2.0 1.0 1.0]))
 
 ;; Per-depth scratch — radiance(depth) hands SC[depth] to its child as the result
-;; buffer, so recursion allocates nothing.
+;; buffer, so recursion reuses its RGB buffers.
 (def SC (mapv (fn [_] (make-array :double 3)) (range 8)))
 
+;; Pass the scene as typed arrays to keep aget and the intersection math
+;; unboxed. The six scalar hints let the camera call lowered code directly.
 ;; radiance: trace ray (ox,oy,oz)+(dx,dy,dz) at `depth`, write RGB into `out`.
-(defn radiance [ox oy oz dx dy dz depth out]
-  (loop [i 0 best -1 t 1.0e6]
-    (if (< i 10)
-      (let [ocx (- (aget CX i) ox)
-            ocy (- (aget CY i) oy)
-            ocz (- (aget CZ i) oz)
-            b (+ (* dx ocx) (* dy ocy) (* dz ocz))
-            cc (- (+ (* ocx ocx) (* ocy ocy) (* ocz ocz)) (aget R2 i))
-            disc (- (* b b) cc)]
-        (if (< disc 0.0)
-          (recur (inc i) best t)
-          (let [sd (math/sqrt disc) r (- b sd)]
-            (if (and (> r 0.0) (< r t))
-              (recur (inc i) i r)
-              (recur (inc i) best t)))))
-      ;; intersection done — best,t known; shade.
-      (if (or (> depth 5) (< best 0))
-        (do (aset out 0 0.0) (aset out 1 0.0) (aset out 2 0.0))
-        (if (= best 0)
-          (do (aset out 0 0.9) (aset out 1 0.5) (aset out 2 0.1))
-          (let [px (+ ox (* dx t)) py (+ oy (* dy t)) pz (+ oz (* dz t))
-                nx0 (- px (aget CX best)) ny0 (- py (aget CY best)) nz0 (- pz (aget CZ best))
-                iv (/ 1.0 (math/sqrt (+ (* nx0 nx0) (* ny0 ny0) (* nz0 nz0))))
-                nx (* nx0 iv) ny (* ny0 iv) nz (* nz0 iv)
-                o2 (nth SC depth)]
-            (if (>= best 8)
-              ;; mirror: reflect d about N, scale child by k.
-              (let [dn (+ (* nx dx) (* ny dy) (* nz dz))]
-                (radiance px py pz (- dx (* 2.0 dn nx)) (- dy (* 2.0 dn ny)) (- dz (* 2.0 dn nz)) (inc depth) o2)
-                (let [k (/ (- (float best) 6.5) 2.0)]
-                  (aset out 0 (* (aget o2 0) k))
-                  (aset out 1 (* (aget o2 1) k))
-                  (aset out 2 (* (aget o2 2) k))))
-              ;; diffuse: cosine-weighted bounce, multiply child by albedo.
-              (let [ar (if (= best 3) 0.0 1.0)
-                    ag (if (= best 4) 0.0 1.0)
-                    ab (if (or (= best 3) (= best 4)) 0.0 1.0)
-                    az (* TAU (rand))
-                    aa (math/sqrt (rand))
-                    cs (math/sqrt (- 1.0 (* aa aa)))
-                    ux0 (- (* (- dy) nz) (* (- dz) ny))
-                    uy0 (- (* (- dz) nx) (* (- dx) nz))
-                    uz0 (- (* (- dx) ny) (* (- dy) nx))
-                    ul (/ 1.0 (math/sqrt (+ (* ux0 ux0) (* uy0 uy0) (* uz0 uz0))))
-                    ux (* ux0 ul) uy (* uy0 ul) uz (* uz0 ul)
-                    tx (- (* uy nz) (* uz ny))
-                    ty (- (* uz nx) (* ux nz))
-                    tz (- (* ux ny) (* uy nx))
-                    ca (* (math/cos az) aa) sa (* (math/sin az) aa)
-                    bx0 (+ (* tx ca) (* ux sa) (* nx cs))
-                    by0 (+ (* ty ca) (* uy sa) (* ny cs))
-                    bz0 (+ (* tz ca) (* uz sa) (* nz cs))
-                    bl (/ 1.0 (math/sqrt (+ (* bx0 bx0) (* by0 by0) (* bz0 bz0))))]
-                (radiance px py pz (* bx0 bl) (* by0 bl) (* bz0 bl) (inc depth) o2)
-                (aset out 0 (* (aget o2 0) ar))
-                (aset out 1 (* (aget o2 1) ag))
-                (aset out 2 (* (aget o2 2) ab))))))))))
+(defn radiance [^double ox ^double oy ^double oz ^double dx ^double dy ^double dz
+                depth ^doubles out ^doubles CX ^doubles CY ^doubles CZ ^doubles R2]
+  ;; No contribution beyond the bounce limit, even on a light hit.
+  (if (> depth 5)
+    (do (aset out 0 0.0) (aset out 1 0.0) (aset out 2 0.0))
+    (loop [i 0 best -1 t 1.0e6]
+      (if (< i 10)
+        (let [ocx (- (aget CX i) ox)
+              ocy (- (aget CY i) oy)
+              ocz (- (aget CZ i) oz)
+              b (+ (* dx ocx) (* dy ocy) (* dz ocz))
+              cc (- (+ (* ocx ocx) (* ocy ocy) (* ocz ocz)) (aget R2 i))
+              disc (- (* b b) cc)]
+          ;; Only the near root is used. If b <= 0, b - sqrt(disc) cannot be positive.
+          (if (or (<= b 0.0) (< disc 0.0))
+            (recur (inc i) best t)
+            (let [sd (math/sqrt disc) r (- b sd)]
+              (if (and (> r 0.0) (< r t))
+                (recur (inc i) i r)
+                (recur (inc i) best t)))))
+        ;; intersection done — best,t known; shade.
+        (if (< best 0)
+          (do (aset out 0 0.0) (aset out 1 0.0) (aset out 2 0.0))
+          (if (= best 0)
+            (do (aset out 0 0.9) (aset out 1 0.5) (aset out 2 0.1))
+            (let [px (+ ox (* dx t)) py (+ oy (* dy t)) pz (+ oz (* dz t))
+                  nx0 (- px (aget CX best)) ny0 (- py (aget CY best)) nz0 (- pz (aget CZ best))
+                  iv (/ 1.0 (math/sqrt (+ (* nx0 nx0) (* ny0 ny0) (* nz0 nz0))))
+                  nx (* nx0 iv) ny (* ny0 iv) nz (* nz0 iv)
+                  o2 (nth SC depth)]
+              (if (>= best 8)
+                ;; mirror: reflect d about N, scale child by k.
+                (let [dn (+ (* nx dx) (* ny dy) (* nz dz))]
+                  (radiance px py pz (- dx (* 2.0 dn nx)) (- dy (* 2.0 dn ny)) (- dz (* 2.0 dn nz)) (inc depth) o2 CX CY CZ R2)
+                  (let [k (/ (- (float best) 6.5) 2.0)]
+                    (aset out 0 (* (aget o2 0) k))
+                    (aset out 1 (* (aget o2 1) k))
+                    (aset out 2 (* (aget o2 2) k))))
+                ;; diffuse: cosine-weighted bounce, multiply child by albedo.
+                (let [ar (if (= best 3) 0.0 1.0)
+                      ag (if (= best 4) 0.0 1.0)
+                      ab (if (or (= best 3) (= best 4)) 0.0 1.0)
+                      az (* TAU (rand))
+                      aa (math/sqrt (rand))
+                      cs (math/sqrt (- 1.0 (* aa aa)))
+                      ux0 (- (* (- dy) nz) (* (- dz) ny))
+                      uy0 (- (* (- dz) nx) (* (- dx) nz))
+                      uz0 (- (* (- dx) ny) (* (- dy) nx))
+                      ul (/ 1.0 (math/sqrt (+ (* ux0 ux0) (* uy0 uy0) (* uz0 uz0))))
+                      ux (* ux0 ul) uy (* uy0 ul) uz (* uz0 ul)
+                      tx (- (* uy nz) (* uz ny))
+                      ty (- (* uz nx) (* ux nz))
+                      tz (- (* ux ny) (* uy nx))
+                      ca (* (math/cos az) aa) sa (* (math/sin az) aa)
+                      bx0 (+ (* tx ca) (* ux sa) (* nx cs))
+                      by0 (+ (* ty ca) (* uy sa) (* ny cs))
+                      bz0 (+ (* tz ca) (* uz sa) (* nz cs))
+                      bl (/ 1.0 (math/sqrt (+ (* bx0 bx0) (* by0 by0) (* bz0 bz0))))]
+                  (radiance px py pz (* bx0 bl) (* by0 bl) (* bz0 bl) (inc depth) o2 CX CY CZ R2)
+                  (aset out 0 (* (aget o2 0) ar))
+                  (aset out 1 (* (aget o2 1) ag))
+                  (aset out 2 (* (aget o2 2) ab)))))))))))
 
 ;; Camera with a thin lens (DoF), as in tracer_opt.mjs. Maps pixel (col,row) on a
 ;; res×res image to [-1,1]², traces one jittered sample into `out`.
-(defn trace-pixel [col row res out]
+(defn trace-pixel [col row res ^doubles out]
   (let [s (/ 2.0 (float res))
         px (- (* (float col) s) 1.0)
         py (- (* (float row) s) 1.0)
@@ -105,7 +112,7 @@
         lx (* (math/cos a) rd) ly (* (math/sin a) rd)
         ddx (- (* fpx fl) lx) ddy (- (* fpy fl) ly) ddz (* fpz fl)
         dl (/ 1.0 (math/sqrt (+ (* ddx ddx) (* ddy ddy) (* ddz ddz))))]
-    (radiance lx ly 0.0 (* ddx dl) (* ddy dl) (* ddz dl) 0 out)))
+    (radiance lx ly 0.0 (* ddx dl) (* ddy dl) (* ddz dl) 0 out CX CY CZ R2)))
 
 ;; ===== vec3 (allocating) reference — SAME scene + algorithm as the scalar version
 ;; above, but built the natural Clojure way: 3-element vectors, ops returning fresh
@@ -157,7 +164,7 @@
         d (vnorm [(- (nth fp 0) lx) (- (nth fp 1) ly) (nth fp 2)])]
     (radiance-vec [lx ly 0.0] d 0)))
 
-;; ===== headless A/B bench: scalar (alloc-free) vs vec3 (allocating), same scene.
+;; ===== headless A/B bench: scalar (scratch) vs vec3 (allocating), same scene.
 ;; M paths/s is directly comparable to tracer_opt.mjs / tracer.mjs. =====
 ;; One pixel -> its gamma-mapped red byte (a cheap checksum that forces the work).
 (defn px-scalar [col row res spp out]
@@ -193,7 +200,7 @@
         r1 (/ (/ (float paths) dt1) 1.0e6)
         r2 (/ (/ (float paths) dt2) 1.0e6)]
     (println (str "scene smallpt · res=" res " spp=" spp " · " paths " paths each"))
-    (println (str "  scalar (alloc-free): " (round3 dt1) "s  " (round3 r1) " M paths/s  chk=" c1))
+    (println (str "  scalar (scratch): " (round3 dt1) "s  " (round3 r1) " M paths/s  chk=" c1))
     (println (str "  vec3   (allocating): " (round3 dt2) "s  " (round3 r2) " M paths/s  chk=" c2))
     (println (str "  speedup (scalar/vec3): " (round3 (/ r1 r2)) "x"))))
 
@@ -205,7 +212,7 @@
 (def max-spp 512)
 (def up (str (char 27) "[A")) (def down (str (char 27) "[B"))
 
-(defn render-pass [accum out]
+(defn render-pass [^doubles accum ^doubles out]
   (loop [row 0]
     (when (< row RES)
       (loop [col 0]
@@ -218,20 +225,25 @@
           (recur (inc col))))
       (recur (inc row)))))
 
+(defn tone [^double c ^double inv]
+  (let [v (* (* c inv) 2.0)
+        v (max 0.0 (min 1.0 v))]
+    (int (* 255.0 (math/pow v 0.45)))))
+
+(defn rgba! [^doubles accum ^double inv ^bytes fb n]
+  (loop [i 0]
+    (when (< i n)
+      (let [a (* 3 i) o (* 4 i)]
+        (aset fb o (tone (aget accum a) inv))
+        (aset fb (+ o 1) (tone (aget accum (+ a 1)) inv))
+        (aset fb (+ o 2) (tone (aget accum (+ a 2)) inv))
+        (aset fb (+ o 3) 255))
+      (recur (inc i))))
+  fb)
+
 (defn tonemap-rgba [accum spp]
-  (let [n (* RES RES) fb (make-array :byte (* n 4)) inv (/ 1.0 (float spp))]
-    (loop [i 0]
-      (when (< i n)
-        (let [a (* 3 i) o (* 4 i)
-              tone (fn [c] (let [v (* (* c inv) 2.0)
-                                 v (max 0.0 (min 1.0 v))]
-                             (int (* 255.0 (math/pow v 0.45)))))]
-          (aset fb o (tone (aget accum a)))
-          (aset fb (+ o 1) (tone (aget accum (+ a 1))))
-          (aset fb (+ o 2) (tone (aget accum (+ a 2))))
-          (aset fb (+ o 3) 255))
-        (recur (inc i))))
-    fb))
+  (let [n (* RES RES)]
+    (rgba! accum (/ 1.0 (float spp)) (make-array :byte (* n 4)) n)))
 
 (defn run-canvas []
   (let [out (make-array :double 3)]

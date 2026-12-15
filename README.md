@@ -72,8 +72,8 @@ measurements, and compiler limitations.
   noise visibly settles. Controls: `hjkl` / arrows orbit · `n` next scene ·
   `r` reset · `q` quit; `--scene N` / `?scene=N` picks the starting scene.
   Headless runs render 32 samples/pixel and write `out.png`.
-- **[ptcanvas](demos/ptcanvas)** — an allocation-free path tracer (scalars only,
-  scene as flat arrays), ported from a JS original to test whether manual
+- **[ptcanvas](demos/ptcanvas)** — a scalar path tracer (no vector objects,
+  scene as flat arrays, per-depth scratch), ported from a JS original to test whether manual
   unboxing helps the let-go VM. Draws to a `<canvas>` in the browser
   (`just serve ptcanvas`); a non-TTY native run prints M paths/s.
 - **[mandelbrot-aot](demos/mandelbrot-aot)** — the mandelbrot `escape` kernel
