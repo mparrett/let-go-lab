@@ -153,7 +153,11 @@
 
 ;; Sampling needs no autograd graph: sample! packs each weight row into a
 ;; double-array once per batch, and a typed loop lowers to float64 Go. Its
-;; left-to-right sum matches vsum's, so the names come out the same.
+;; left-to-right sum matches vsum's, so the names come out the same on the VM,
+;; in the browser and on amd64. A native arm64 build may fuse the multiply-add
+;; into one FMA, which Go allows and the VM never does; a 1-ULP logit change
+;; can then pick another token. Native names matched on an Apple M2 on
+;; 2026-12-14, but nothing guarantees it.
 (defn dot [^doubles w ^doubles x]
   (let [n (alength w)]
     (loop [i 0 acc 0.0]

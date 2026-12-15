@@ -112,7 +112,12 @@ names in every build):
 
 - `linear` takes a typed `dot` loop when sampling. `sample!` packs each
   weight row into a `double-array` once per batch, so `dot` lowers to
-  `float64` Go. Training keeps the idiomatic `(vsum (map v* wo x))`, as the
+  `float64` Go. On arm64, Go compiles that loop's multiply-add to a fused
+  `FMADDD`, rounding once where the VM rounds twice, so a native arm64 build
+  is not guaranteed to sample the VM's names (it did on an M2). Wasm has no
+  fused multiply-add, and amd64 Go does not fuse, so the page and CI's native
+  check are exact. Wrapping the product in `(double ...)` stops the fusion
+  only by boxing the accumulator. Training keeps the idiomatic `(vsum (map v* wo x))`, as the
   workload for making ordinary functional code fast in let-go.
 - The pretrained page never reads a training document. The build derives the
   alphabet and replaces the corpus with `(shuffle (range n))`, which advances
