@@ -111,7 +111,9 @@ elif [[ ! -x "$LG" ]]; then
 else
   # The same program as the canvas page, in xterm.js: it never attaches a canvas
   # sink, so it draws sixel (scale handshake, terminal-cell clicks).
-  scripts/serve.sh mandelbrot-sixel --http --port "$PORT" > /tmp/ci-serve-sixel.log 2>&1 &
+  # --vm: the test's resize race needs a render slow enough to keep the input
+  # ring full while the shell sends; the lowered build drains it in time.
+  scripts/serve.sh mandelbrot-sixel --vm --http --port "$PORT" > /tmp/ci-serve-sixel.log 2>&1 &
   serve_pid=$!
   up=0
   for _ in $(seq 1 150); do

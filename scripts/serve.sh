@@ -9,11 +9,18 @@
 # (the COOP/COEP headers in harness/serve.json still isolate localhost). A LAN IP
 # over plain HTTP is NOT a secure context — use HTTPS for the phone.
 #
-# Usage: serve.sh [demo] [--port N] [--no-build] [--http]
+# Usage: serve.sh [demo] [--port N] [--no-build] [--http] [--vm] [--tinygo]
 #   demo         demo name under demos/ (default: mandelbrot)
 #   --port N     listen port (default 8249)
 #   --no-build   re-inject shell + serve, skipping the WASM rebuild (fast loop)
 #   --http       force localhost-only HTTP (no cert; LAN unreachable)
+#   --vm         run the program on the bytecode VM (lg -w) instead of lowered
+#                to Go (lg compile -w, the default, as on Pages)
+#   --tinygo     build with TinyGo, as Pages does (default: stock Go, which
+#                builds faster); same as LETGO_USE_TINYGO=1
+#
+# Benchmark against the default build: Pages runs the lowered program, and a
+# VM build can be several times slower.
 #
 # LETGO defaults to ./let-go (symlink to your let-go checkout). Override
 # LETGO=<path> to point at any lg with #245 (-w-shell) + #313 (SGR mouse).
@@ -29,12 +36,15 @@ DEMO=mandelbrot
 PORT=8249
 BUILD=1
 HTTPS=1
+VM=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --port)     PORT="${2:?--port needs a value}"; shift 2 ;;
     --no-build) BUILD=0; shift ;;
     --http)     HTTPS=0; shift ;;
+    --vm)       VM=1; shift ;;
+    --tinygo)   export LETGO_USE_TINYGO=1 LETGO_TINYGO_OPT="${LETGO_TINYGO_OPT:-2}"; shift ;;
     -h|--help)  sed -n '2,/^set -e/p' "$0" | sed 's/^# \{0,1\}//;s/^set -e.*//'; exit 0 ;;
     --*)        echo "serve: unknown flag: $1" >&2; exit 1 ;;
     *)          DEMO="$1"; shift ;;
@@ -56,8 +66,9 @@ LGFILE="$SRC/$DEMO.lg"
 
 mkdir -p "$DIST"
 if [[ "$BUILD" == "1" ]]; then
-  echo "==> build: $LG -w -w-shell none $DEMO.lg"
-  (cd "$SRC" && LETGO_SRC="$LETGO" "$LG" -w "$DIST" -w-shell none "$DEMO.lg")
+  if [[ "$VM" == "1" ]]; then CMD=(-w "$DIST"); else CMD=(compile -w "$DIST"); fi
+  echo "==> build: ${LETGO_USE_TINYGO:+TinyGo }$LG ${CMD[*]} -w-shell none $DEMO.lg"
+  (cd "$SRC" && LETGO_SRC="$LETGO" "$LG" "${CMD[@]}" -w-shell none "$DEMO.lg")
 fi
 
 # Inline the vendored xterm assets into the shell (offline, self-contained —

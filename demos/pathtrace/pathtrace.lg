@@ -178,7 +178,11 @@
 ;; Ray-sphere for the sphere at offset off: rd is unit length, so a=1 and we
 ;; solve t^2 + 2b t + c = 0 with the half-b trick. Returns the nearest t past a
 ;; small epsilon (self-shadow bias), or -1.0 for a miss.
-(defn hit-sphere [S off ox oy oz dx dy dz]
+;; Without the scalar hints the lowered caller guards for integers and
+;; falls back to bytecode on every ray. Keep the array types across calls
+;; so aget/aset and the arithmetic on their values stay unboxed.
+(defn hit-sphere [^doubles S off ^double ox ^double oy ^double oz
+                  ^double dx ^double dy ^double dz]
   (let [ocx (- ox (aget S off))
         ocy (- oy (aget S (+ off 1)))
         ocz (- oz (aget S (+ off 2)))
@@ -192,7 +196,7 @@
           (let [t2 (+ (- b) sq)] (if (> t2 0.001) t2 -1.0)))))))
 
 ;; Offset of the nearest sphere the ray in R hits (its t into R[6]), or -1.
-(defn nearest [S]
+(defn nearest [^doubles S ^doubles R]
   (let [ox (aget R 0) oy (aget R 1) oz (aget R 2)
         dx (aget R 3) dy (aget R 4) dz (aget R 5)
         n (alength S)]
@@ -207,7 +211,7 @@
 ;; Sky acts as a soft area light (a vertical gradient), so even pure path tracing
 ;; with no explicit light sampling converges: every escaping ray collects energy.
 ;; Writes the sky colour for direction dy into R[13..15].
-(defn sky! [dy]
+(defn sky! [^double dy ^doubles R]
   (let [t (* 0.5 (+ 1.0 dy))
         k1 (* 0.55 (- 1.0 t))
         k2 (* 0.85 t)]
@@ -218,7 +222,7 @@
 ;; Cosine-weighted hemisphere sample about the normal in R[10..12], written to
 ;; the ray direction R[3..5]. With this pdf the cos term and the pdf cancel, so
 ;; the diffuse estimator is simply albedo (X) incoming radiance.
-(defn cosine-dir! []
+(defn cosine-dir! [^doubles R]
   (let [nx (aget R 10) ny (aget R 11) nz (aget R 12)
         r1 (* 6.2831853 (rand))
         r2 (rand) r2s (math/sqrt r2)
@@ -249,13 +253,13 @@
 ;; recording each diffuse bounce's albedo, until it escapes to the sky, hits a
 ;; light, or reaches max-depth; then folds the albedos back from the end, so
 ;; L = e + albedo * L comes out in the same order the recursive version computed.
-(defn radiance! [S]
+(defn radiance! [^doubles S ^doubles R ^doubles path-alb]
   (let [depth (loop [d 0]
                 (if (>= d max-depth)
                   (do (aset R 13 0.0) (aset R 14 0.0) (aset R 15 0.0) d)
-                  (let [off (nearest S)]
+                  (let [off (nearest S R)]
                     (if (< off 0)
-                      (do (sky! (aget R 4)) d)
+                      (do (sky! (aget R 4) R) d)
                       (let [t (aget R 6)
                             px (+ (aget R 0) (* (aget R 3) t))
                             py (+ (aget R 1) (* (aget R 4) t))
@@ -275,7 +279,7 @@
                             (aset path-alb (+ a 1) (aget S (+ off 5)))
                             (aset path-alb (+ a 2) (aget S (+ off 6)))
                             (aset R 0 px) (aset R 1 py) (aset R 2 pz)
-                            (cosine-dir!)
+                            (cosine-dir! R)
                             (recur (inc d)))))))))]
     (loop [d (dec depth)]
       (when (>= d 0)
@@ -300,9 +304,8 @@
 
 ;; One progressive pass: +1 jittered sample/pixel into the float accum buffer.
 ;; The camera basis is the same for every pixel, so it's computed once.
-(defn render-pass [scene-idx cp accum]
-  (let [S (nth scene-arrays scene-idx)
-        fwd (norm (v- look cp))
+(defn render-inner [^doubles S cp ^doubles accum ^doubles R ^doubles path-alb W H]
+  (let [fwd (norm (v- look cp))
         right (norm (cross fwd [0.0 1.0 0.0]))
         up (cross right fwd)
         fx (nth fwd 0) fy (nth fwd 1) fz (nth fwd 2)
@@ -324,12 +327,15 @@
                   idx (* 3 (+ (* y W) x))]
               (aset R 0 cx) (aset R 1 cy) (aset R 2 cz)
               (aset R 3 (* dx di)) (aset R 4 (* dy di)) (aset R 5 (* dz di))
-              (radiance! S)
+              (radiance! S R path-alb)
               (aset accum idx (+ (aget accum idx) (aget R 13)))
               (aset accum (+ idx 1) (+ (aget accum (+ idx 1)) (aget R 14)))
               (aset accum (+ idx 2) (+ (aget accum (+ idx 2)) (aget R 15))))
             (recur (inc x))))
         (recur (inc y))))))
+
+(defn render-pass [scene-idx cp accum]
+  (render-inner (nth scene-arrays scene-idx) cp accum R path-alb W H))
 
 (defn clampi [v] (max 0 (min 255 (int v))))
 
@@ -357,8 +363,8 @@
         (recur (inc i))))
     t))
 
-(defn tonemap-rgba [accum spp]
-  (let [n (* W H) fb (make-array :byte (* n 4)) inv (/ 1.0 (float spp))]
+(defn rgba! [^doubles accum ^double inv ^bytes fb ^longs gamma-lut n]
+  (do
     (loop [i 0]
       (when (< i n)
         (let [a (* 3 i) o (* 4 i)]
@@ -371,6 +377,10 @@
           (aset fb (+ o 3) 255))
         (recur (inc i))))
     fb))
+
+(defn tonemap-rgba [accum spp]
+  (let [n (* W H)]
+    (rgba! accum (/ 1.0 (float spp)) (make-array :byte (* n 4)) gamma-lut n)))
 
 ;; ===========================================================================
 ;; Display + disk output
