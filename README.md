@@ -9,9 +9,9 @@ every demo is on [the lab's index page](https://matt.parrett.us/let-go-lab/):
 [pathtrace](https://matt.parrett.us/let-go-lab/pathtrace/) ·
 [ptcanvas](https://matt.parrett.us/let-go-lab/ptcanvas/) ·
 [microgpt sampler](https://matt.parrett.us/let-go-lab/microgpt/).
-The canvas and sixel pages run the program lowered to Go with `lg compile -w`
-and built with TinyGo; each links a stock-Go build, and mandelbrot also links
-a build on the bytecode VM (`mandelbrot/vm/`) for comparison.
+Every page runs the program lowered to Go with `lg compile -w`, built with
+TinyGo. The canvas and sixel pages each link a stock-Go build, and mandelbrot
+also links a build on the bytecode VM (`mandelbrot/vm/`) for comparison.
 
 ![Mandelbrot demo running in the browser, drawn to a canvas](docs/img/mandelbrot-browser.png)
 

@@ -5,7 +5,7 @@ A readable scalar GPT: tokenizer, autograd, attention, Adam, and sampling in
 [microgpt](https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95)
 (revision `14fb0388`), with the same model and training graph. The same source
 runs on let-go's bytecode VM, as a native Go binary through `lg compile`, and
-in the browser through `lg -w`.
+in the browser through `lg compile -w`.
 
 The committed weights were trained on 32,033 names for 1,000 steps (final
 training loss 2.6057). Sampling from them starts:

@@ -149,7 +149,28 @@
 (defn W [sd li k] (get sd (str "layer" li "." k)))
 
 ;; --- Model -----------------------------------------------------------------
-(defn linear [x w] (mapv (fn [wo] (vsum (map v* wo x))) w))
+(defn linear-graph [x w] (mapv (fn [wo] (vsum (map v* wo x))) w))
+
+;; Sampling needs no autograd graph: sample! packs each weight row into a
+;; double-array once per batch, and a typed loop lowers to float64 Go. Its
+;; left-to-right sum matches vsum's, so the names come out the same on the VM,
+;; in the browser and on amd64. A native arm64 build may fuse the multiply-add
+;; into one FMA, which Go allows and the VM never does; a 1-ULP logit change
+;; can then pick another token. Native names matched on an Apple M2 on
+;; 2026-12-14, but nothing guarantees it.
+(defn dot [^doubles w ^doubles x]
+  (let [n (alength w)]
+    (loop [i 0 acc 0.0]
+      (if (< i n)
+        (recur (inc i) (+ acc (* (aget w i) (aget x i))))
+        acc))))
+
+;; Training keeps the idiomatic version above, on purpose: it is the workload
+;; for making ordinary functional code fast in let-go itself.
+(defn linear [x w]
+  (if (number? (nth x 0))
+    (let [a (double-array x)] (mapv #(dot % a) w))
+    (linear-graph x w)))
 
 (defn softmax [logits]
   (let [mx (apply max (map data logits))
@@ -269,7 +290,7 @@
   ([] (sample! 20))
   ([num-samples]
     (println "--- inference (new, hallucinated names) ---")
-    (let [sd (update-vals state-dict (fn [mat] (mapv #(mapv data %) mat)))]
+    (let [sd (update-vals state-dict (fn [mat] (mapv #(double-array (mapv data %)) mat)))]
       (dotimes [s num-samples]
         (let [sample (loop [pos 0 tok BOS keys empty-cache values empty-cache out []]
                        (if (< pos block-size)
