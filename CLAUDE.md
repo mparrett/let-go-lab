@@ -60,7 +60,7 @@ shell, draws sixel: it never attaches one.
 
 ## Recipes (`just`)
 
-- `just play [demo]` — native TUI (needs a sixel-capable terminal)
+- `just play [demo]` — native TUI (sixel, or kitty graphics in Ghostty/kitty)
 - `just native [demo]` — compile mandelbrot, pathtrace, or microgpt to `dist/native/`
 - `just serve [demo] [--port N] [--http] [--vm] [--tinygo]` — browser, lowered to Go like Pages
   (`lg compile -w`); `--vm` for the bytecode VM, `--tinygo` for the Pages toolchain; HTTPS/LAN if a cert is found

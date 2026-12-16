@@ -31,7 +31,9 @@ gates verify the candidate before promotion. With `LETGO_NATIVE`, this writes `b
 `bin/lg` inside that checkout. Run native recipes sequentially: they share the
 runtime cache and generated build outputs.
 
-Mandelbrot needs a sixel terminal for interactive output. Pathtrace uses the
+Mandelbrot draws with sixel, or kitty graphics in Ghostty and kitty
+(`MB_GFX=kitty|sixel` overrides); the kitty image fills the cells a sixel
+would, so native click-to-zoom maps the same. Pathtrace uses the
 kitty graphics protocol in Ghostty and kitty, and the iTerm2 inline-image
 protocol elsewhere (`PT_GFX=kitty|iip` overrides the choice). On 2026-12-15 at
 let-go `9a1416fc`, the native build encoded a kitty frame in 5 ms against

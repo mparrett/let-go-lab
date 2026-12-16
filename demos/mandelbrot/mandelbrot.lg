@@ -385,13 +385,10 @@
         (recur (inc i))))
     t))
 
-(defn render-canvas [cx cy vw mi]
-  (js/emit :busy {:on true})                   ; the page dims the old frame meanwhile
-  (let [t0 (now-ms)
-        gi (compute-grid cx cy vw mi)
-        grid (first gi)
-        t1 (now-ms)
-        n (* CW CH)
+;; One RGBA pixel per grid point, coloured through palette-rgb. Shared by the
+;; canvas page and the kitty-graphics terminal path, so both show the same frame.
+(defn grid->rgba [grid]
+  (let [n (* CW CH)
         fb (make-array :byte (* 4 n))]
     (loop [i 0]
       (when (< i n)
@@ -401,6 +398,15 @@
           (aset fb (+ o 2) (aget palette-rgb (+ c 2)))
           (aset fb (+ o 3) 255))
         (recur (inc i))))
+    fb))
+
+(defn render-canvas [cx cy vw mi]
+  (js/emit :busy {:on true})                   ; the page dims the old frame meanwhile
+  (let [t0 (now-ms)
+        gi (compute-grid cx cy vw mi)
+        grid (first gi)
+        t1 (now-ms)
+        fb (grid->rgba grid)]
     (surface/present fb CW CH)
     (js/emit :status {:x (r5 cx) :y (r5 cy) :zoom (int (/ home-w vw)) :vw vw :maxiter mi
                       :iters (second gi) :w CW :h CH
@@ -424,7 +430,11 @@
   (term/write (str ESC "[?7l"))  ; autowrap off: an over-long status line is clipped, not wrapped into the image rows
   (term/clear))            ; clear ONCE; renders overwrite in place (no per-frame blank)
 
+;; The kitty path is defined below, after the cell-size probe it sizes from.
+(declare kitty? kitty-clear)
+
 (defn teardown! []
+  (when (kitty?) (term/write kitty-clear))
   (term/write (str ESC "[?7h"))  ; autowrap back on
   (term/show-cursor)
   (term/reset-style)
@@ -621,11 +631,16 @@
 ;; IMG-ROW0, so even a correct cell size maps to the wrong point. Returns
 ;; [cx' cy'] or nil (outside the image, or doesn't fit → caller keeps
 ;; keyboard-only).
+;; The cells a home-scale image spans, given the cell size in pixels. A sixel
+;; covers this many because it is drawn at fixed pixel size; the kitty path is
+;; told to fill exactly this box, so the click mapping below fits both.
+(defn img-cells [cell]
+  [(int (math/ceil (/ (float (img-w home-scale)) (float (nth cell 0)))))
+   (int (math/ceil (/ (float (img-h home-scale)) (float (nth cell 1)))))])
+
 (defn native-click->center [cx cy vw mx my cell]
   ;; Native holds home-scale (it never receives the shell's "S<n>" resize).
-  (let [cw (nth cell 0) ch (nth cell 1)
-        img-cols (int (math/ceil (/ (float (img-w home-scale)) (float cw))))
-        img-rows (int (math/ceil (/ (float (img-h home-scale)) (float ch))))
+  (let [[img-cols img-rows] (img-cells cell)
         [cols rows] (term-size-or)]
     (when (and (>= cols (+ (dec COL0) img-cols))
                (>= rows (+ CHROME-ROWS img-rows)))
@@ -640,10 +655,78 @@
     (let [n (parse-int (subs k 1 2))]
       (when n (max scale-min (min scale-max n))))))
 
+;; --- Kitty graphics (Ghostty, kitty) ----------------------------------------
+;; Neither terminal shows sixel. There the frame goes out as the canvas path's
+;; RGBA (grid->rgba), base64 in chunks of at most 4096 bytes with m=1 on all but
+;; the last. Image id 1 / placement 1 are reused so each frame replaces the last
+;; in place; C=1 keeps the cursor put, and q=2 suppresses the terminal's replies,
+;; which would otherwise arrive as keys. With a measured cell size the image
+;; fills exactly the cells a sixel would (img-cells), so native clicks map the
+;; same; without one, only its rows are given and the terminal keeps the aspect.
+(def KITTY-CHUNK 4096)
+
+(defn kitty-escape [rgba size-keys]
+  (let [b64 (base64-encode rgba)
+        n (count b64)]
+    (loop [i 0 parts []]
+      (if (>= i n)
+        (apply str parts)
+        (let [j (min n (+ i KITTY-CHUNK))
+              m (if (< j n) 1 0)
+              head (if (zero? i)
+                     (str "a=T,f=32,s=" CW ",v=" CH ",i=1,p=1," size-keys ",C=1,q=2,m=" m)
+                     (str "m=" m))]
+          (recur j (conj parts ESC "_G" head ";" (subs b64 i j) ESC "\\")))))))
+
+(def kitty-clear (str ESC "_Ga=d,d=A,q=2" ESC "\\"))
+
+;; MB_GFX=kitty|sixel forces one; otherwise kitty for Ghostty and kitty, sixel
+;; elsewhere. Never kitty in the browser, which has its own paths.
+(defn kitty? []
+  (and (not *in-wasm*)
+       (let [forced (System/getenv "MB_GFX")]
+         (cond
+           (= forced "kitty") true
+           (= forced "sixel") false
+           (= (System/getenv "TERM_PROGRAM") "ghostty") true
+           (System/getenv "KITTY_WINDOW_ID") true
+           :else false))))
+
+;; [size-keys rows]: the kitty size keys, and how many rows the image covers.
+(defn kitty-size []
+  (if-let [cell (cell-size)]
+    (let [[c r] (img-cells cell)] [(str "c=" c ",r=" r) r])
+    (let [[cols rows] (term-size-or)
+          r (max 4 (min (- rows CHROME-ROWS) (quot (* 3 (- cols COL0 1)) 8)))]
+      [(str "r=" r) r])))
+
+(defn render-kitty [cx cy vw mi]
+  (term/hide-cursor)
+  (term/move-cursor COL0 3)
+  (term/write "computing…                          ")
+  (term/flush)
+  (let [t0 (now-ms)
+        gi (compute-grid cx cy vw mi)
+        t1 (now-ms)
+        [size-keys rows] (kitty-size)]
+    (term/write (str ESC "[?2026h"))      ; one synchronized frame where supported
+    (term/move-cursor COL0 IMG-ROW0)
+    (term/write (kitty-escape (grid->rgba (first gi)) size-keys))
+    ;; C=1 left the cursor at the image's corner; clear and write below it.
+    (term/move-cursor COL0 (+ IMG-ROW0 rows -1))
+    (term/write (str "\r\n" ESC "[J"))
+    (bottom-status mi (second gi) (- t1 t0) (- (now-ms) t1) home-scale)
+    (status cx cy vw)
+    (term/write (str ESC "[?2026l"))
+    (term/flush)))
+
 (defn loop-keys [init-scale canvas?]
   (let [[x0 y0 w0 mi0] (start-view)]
     (loop [cx x0 cy y0 vw w0 mi mi0 scale init-scale]
-      (if canvas? (render-canvas cx cy vw mi) (render cx cy vw mi scale))
+      (cond
+        canvas? (render-canvas cx cy vw mi)
+        (kitty?) (render-kitty cx cy vw mi)
+        :else (render cx cy vw mi scale))
       (let [k (term/read-key)
             pan (* vw 0.2)
             me (mouse-event k)
