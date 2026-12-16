@@ -18,7 +18,7 @@ also links a build on the bytecode VM (`mandelbrot/vm/`) for comparison.
 ## Quick start
 
 ```sh
-just play            # native TUI (needs a sixel-capable terminal)
+just play            # native TUI (sixel, or kitty graphics in Ghostty/kitty)
 just serve           # build + serve in the browser; open the printed URL
 ```
 
@@ -60,7 +60,8 @@ time natively and in the browser on the bytecode VM, before the pages were lower
   browser as sixel in xterm.js (`demos/mandelbrot-sixel`, at
   `/mandelbrot-sixel/` on Pages).
 
-  The same `.lg` runs natively in any sixel-capable terminal (`just play`):
+  The same `.lg` runs natively (`just play`) in any sixel-capable terminal, and
+  in Ghostty and kitty through kitty graphics (`MB_GFX=kitty|sixel` forces one):
 
   ![Mandelbrot demo zoomed in, running natively in iTerm2](docs/img/mandelbrot-native-zoom.png)
 
