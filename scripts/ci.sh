@@ -96,6 +96,11 @@ else
     if [[ "$rc" -eq 0 ]]; then echo "PASS: viewport-fit"
     elif [[ "$rc" -eq 77 ]]; then absent "viewport-fit" "playwright not installed"
     else echo "FAIL: viewport-fit"; fails=$((fails + 1)); fi
+    # Same page and server: the preview of each input must match the next frame.
+    python3 test/preview_test.py "http://localhost:$PORT/"; rc=$?
+    if [[ "$rc" -eq 0 ]]; then echo "PASS: preview"
+    elif [[ "$rc" -eq 77 ]]; then absent "preview" "playwright not installed"
+    else echo "FAIL: preview"; fails=$((fails + 1)); fi
   else
     echo "FAIL: server did not come up"; fails=$((fails + 1)); cat /tmp/ci-serve.log
   fi

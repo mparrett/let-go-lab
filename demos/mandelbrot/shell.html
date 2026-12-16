@@ -24,11 +24,14 @@
   #mb-head, #mb-foot { width: var(--mb-w, 640px); max-width: 100%; font-size: 13px; line-height: 1.5; }
   #mb-head .t { color: #cfcfcf; }
   #mb-coords, #mb-timing, #mb-hint { color: #8f8d85; font-variant-numeric: tabular-nums; }
+  /* The view clips the canvas, which a preview transform may move or scale past
+     its edges; taps are measured against the view, not the moved canvas. */
+  #mb-view { width: var(--mb-w, 640px); max-width: 100%; overflow: hidden; background: #000; }
   #mb-canvas {
-    display: block; width: var(--mb-w, 640px); max-width: 100%; height: auto;
+    display: block; width: 100%; height: auto;
+    transform-origin: 0 0; transition: transform 0.1s ease-out, filter 0.15s ease-out;
     image-rendering: pixelated;          /* crisp grid cells, like the terminal version */
     background: #000; cursor: crosshair; touch-action: manipulation;
-    transition: filter 0.15s ease-out;
   }
   #mb-canvas.busy { filter: brightness(0.55); }
   #mb-controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
@@ -63,7 +66,10 @@
       foot.id = "mb-foot";
       foot.innerHTML = '<div id="mb-timing" role="status"></div>'
         + '<div id="mb-hint">tap the centre to zoom in, an edge to pan · shift-click or − to zoom out · wheel zooms</div>';
-      document.body.append(head, canvas, foot);
+      const view = document.createElement("div");
+      view.id = "mb-view";
+      view.append(canvas);
+      document.body.append(head, view, foot);
       const coords = document.getElementById("mb-coords");
       const timing = document.getElementById("mb-timing");
 
@@ -82,12 +88,68 @@
         if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; fit(); }
         ctx.putImageData(new ImageData(new Uint8ClampedArray(buf), w, h), 0, 0);
       });
-      let busy = false;
+      // Preview. Every input this page sends makes the program render exactly
+      // one frame, so `pending` holds one entry per input not yet rendered: the
+      // view change it will make, in fractions of the view before it (zoom
+      // factor, new centre), or null for inputs that don't move the view. The
+      // canvas is transformed to show the frame on screen as those changes would
+      // leave it, so a tap, wheel step, key or button moves the picture at once
+      // and the real frame then replaces the approximation.
+      const ZOOM = 0.7, ZONE = 0.2, PAN = 0.2;   // zoom-factor, zoom-zone, pan in mandelbrot.lg
+      // The program pans both axes by PAN of the view's WIDTH; as a fraction of
+      // its height that is PAN * width / height.
+      const PAN_Y = PAN * 160 / 120;
+      const pending = [];
+      function predicted() {
+        let cx = 0.5, cy = 0.5, w = 1;             // the predicted view, in current-frame fractions
+        for (const a of pending) {
+          if (!a) continue;
+          if (a.reset) { cx = 0.5; cy = 0.5; w = 1; continue; }
+          cx += a.dx * w; cy += a.dy * w; w *= a.scale;
+        }
+        return { cx, cy, w };
+      }
+      window.__mbPredicted = predicted;   // read by test/preview_test.py
+      function showPreview(animate) {
+        const { cx, cy, w } = predicted();
+        canvas.style.transition = animate ? "" : "none";
+        canvas.style.transform = (w === 1 && cx === 0.5 && cy === 0.5) ? ""
+          : `translate(${(0.5 - cx / w) * 100}%, ${(0.5 - cy / w) * 100}%) scale(${1 / w})`;
+        if (!animate) { void canvas.offsetWidth; canvas.style.transition = ""; }
+      }
+      // An input's effect on the view, given its position (fx, fy) in the view
+      // as now shown, for taps; mirrors loop-keys and canvas-click->center.
+      function tapAction(fx, fy, shift) {
+        const off = Math.max(Math.abs(fx - 0.5), Math.abs(fy - 0.5));
+        const scale = shift ? 1 / ZOOM : off <= ZONE ? ZOOM : 1;
+        return { dx: fx - 0.5, dy: fy - 0.5, scale };
+      }
+      const KEY_ACTIONS = {
+        "+": { dx: 0, dy: 0, scale: ZOOM }, "=": { dx: 0, dy: 0, scale: ZOOM },
+        "-": { dx: 0, dy: 0, scale: 1 / ZOOM }, "_": { dx: 0, dy: 0, scale: 1 / ZOOM },
+        "h": { dx: -PAN, dy: 0, scale: 1 }, "\x1b[D": { dx: -PAN, dy: 0, scale: 1 },
+        "l": { dx: PAN, dy: 0, scale: 1 }, "\x1b[C": { dx: PAN, dy: 0, scale: 1 },
+        "k": { dx: 0, dy: -PAN_Y, scale: 1 }, "\x1b[A": { dx: 0, dy: -PAN_Y, scale: 1 },
+        "j": { dx: 0, dy: PAN_Y, scale: 1 }, "\x1b[B": { dx: 0, dy: PAN_Y, scale: 1 },
+        "r": { reset: true },
+      };
+      // Dim, and say "computing…", only when a frame is slow (the VM build);
+      // at lowered speeds a dim on every frame reads as a pulse.
+      const SLOW_MS = 150;
+      // The first frame renders at startup, before any input, so its status
+      // pops nothing. (The page is wired before the worker starts, so it always
+      // sees that status.)
+      let slowTimer = null, sawStartup = false;
       window.LetGoHost.onEmit((name, d) => {
         if (name === "busy") {
-          busy = true; canvas.classList.add("busy"); coords.textContent = "computing…";
+          clearTimeout(slowTimer);
+          slowTimer = setTimeout(() => {
+            canvas.classList.add("busy"); coords.textContent = "computing…";
+          }, SLOW_MS);
         } else if (name === "status") {
-          busy = false; canvas.classList.remove("busy");
+          clearTimeout(slowTimer); canvas.classList.remove("busy");
+          if (sawStartup) pending.shift(); else sawStartup = true;
+          showPreview(false);
           window.__mbStatus = d;      // read by test/viewport_fit_test.py
           window.__mbFrames = (window.__mbFrames || 0) + 1;
           coords.textContent = `x=${d.x} y=${d.y} zoom=${d.zoom}x`;
@@ -104,7 +166,16 @@
         document.body.append(note);
         return;
       }
-      const send = (s) => window.LetGoHost.sendInput(s);
+      // Send an input and record the view change it will make. "q" quits
+      // without a frame, so it records nothing.
+      const send = (s, action) => {
+        const ok = window.LetGoHost.sendInput(s);
+        if (ok && s !== "q") {
+          pending.push(action === undefined ? (KEY_ACTIONS[s] || null) : action);
+          showPreview(true);
+        }
+        return ok;
+      };
       const CSI = { ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D" };
       window.addEventListener("keydown", (e) => {
         if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -113,19 +184,26 @@
       });
       // A tap or click: its position on the CLICK_RES-finer grid, 1-based, as an
       // SGR left press (bit 2 = Shift, which zooms out).
-      canvas.addEventListener("click", (e) => {
-        const r = canvas.getBoundingClientRect();
-        const x = 1 + Math.floor((e.clientX - r.left) / r.width * canvas.width * CLICK_RES);
-        const y = 1 + Math.floor((e.clientY - r.top) / r.height * canvas.height * CLICK_RES);
-        send(`\x1b[<${e.shiftKey ? 4 : 0};${x};${y}M`);
+      // Measured against the view (the visible box), not the canvas, which a
+      // preview may have moved: the program maps the tap in the view it will
+      // have reached by then, which is the one on screen.
+      view.addEventListener("click", (e) => {
+        const r = view.getBoundingClientRect();
+        const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+        const x = 1 + Math.floor(fx * canvas.width * CLICK_RES);
+        const y = 1 + Math.floor(fy * canvas.height * CLICK_RES);
+        send(`\x1b[<${e.shiftKey ? 4 : 0};${x};${y}M`,
+             tapAction((x - 0.5) / (canvas.width * CLICK_RES), (y - 0.5) / (canvas.height * CLICK_RES), e.shiftKey));
       });
-      // The wheel zooms (SGR 64 up / 65 down). One step per finished frame: a
-      // render takes a while and queued steps would land long after the scroll.
-      canvas.addEventListener("wheel", (e) => {
+      // The wheel zooms (SGR 64 up / 65 down). Each step previews at once; past
+      // a few unrendered inputs further steps are dropped, so a slow build
+      // doesn't keep zooming long after the scroll stops.
+      const MAX_PENDING = 3;
+      view.addEventListener("wheel", (e) => {
         e.preventDefault();
-        if (busy) return;
-        busy = true;
-        send(`\x1b[<${e.deltaY < 0 ? 64 : 65};1;1M`);
+        if (pending.length >= MAX_PENDING) return;
+        const zin = e.deltaY < 0;
+        send(`\x1b[<${zin ? 64 : 65};1;1M`, { dx: 0, dy: 0, scale: zin ? ZOOM : 1 / ZOOM });
       }, { passive: false });
       const controls = document.createElement("div");
       controls.id = "mb-controls";
