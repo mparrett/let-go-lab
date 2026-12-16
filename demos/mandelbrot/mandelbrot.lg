@@ -559,15 +559,29 @@
               c (parse-int (nth parts 2))]
           (when (and a b c) [a b c]))))))
 
+;; Tokens read while waiting for a probe reply that the key loop should still
+;; see. next-key drains this before reading the terminal.
+(def key-queue (atom []))
+
+(defn next-key []
+  (if-let [k (first @key-queue)]
+    (do (swap! key-queue #(subvec % 1)) k)
+    (term/read-key)))
+
 ;; Round-trip read for a window-op reply: poll key-pending? to a deadline and
-;; read tokens, returning the first "ESC[...t" CSI reply parsed to [a b c]. Other
-;; tokens are discarded — notably the mouse-release that follows the click that
-;; triggered the probe. Acceptable because we only probe right after a click, so
-;; a real keystroke is unlikely to be racing the reply.
+;; read tokens, returning the first "ESC[...t" CSI reply parsed to [a b c]. Any
+;; other token is queued for the key loop: the kitty path probes when it draws,
+;; on the first frame and after a resize, so a keystroke can race the reply.
+;; A mouse release is dropped, as before; the loop has no use for it.
 (defn read-csi-t [deadline-ms]
   (loop [waited 0]
     (cond
-      (term/key-pending?) (or (parse-csi-t (term/read-key)) (recur waited))
+      (term/key-pending?)
+      (let [k (term/read-key)]
+        (or (parse-csi-t k)
+            (do (when-not (= :release (:action (mouse-event k)))
+                  (swap! key-queue conj k))
+                (recur waited))))
       (>= waited deadline-ms) nil
       :else (do (sleep probe-poll-ms) (recur (+ waited probe-poll-ms))))))
 
@@ -693,12 +707,18 @@
            :else false))))
 
 ;; [size-keys rows]: the kitty size keys, and how many rows the image covers.
+;; The sixel's cell span when it fits the window (the same test
+;; native-click->center makes, so clicks map exactly when it does and are
+;; ignored when it doesn't); otherwise rows only, clamped to the window, since
+;; an image past the last row would scroll the screen on every frame.
 (defn kitty-size []
-  (if-let [cell (cell-size)]
-    (let [[c r] (img-cells cell)] [(str "c=" c ",r=" r) r])
-    (let [[cols rows] (term-size-or)
-          r (max 4 (min (- rows CHROME-ROWS) (quot (* 3 (- cols COL0 1)) 8)))]
-      [(str "r=" r) r])))
+  (let [[cols rows] (term-size-or)
+        cell (cell-size)
+        [c r] (when cell (img-cells cell))]
+    (if (and c (>= cols (+ (dec COL0) c)) (>= rows (+ CHROME-ROWS r)))
+      [(str "c=" c ",r=" r) r]
+      (let [r (max 1 (min (- rows CHROME-ROWS) (quot (* 3 (- cols COL0 1)) 8)))]
+        [(str "r=" r) r]))))
 
 (defn render-kitty [cx cy vw mi]
   (term/hide-cursor)
@@ -727,7 +747,7 @@
         canvas? (render-canvas cx cy vw mi)
         (kitty?) (render-kitty cx cy vw mi)
         :else (render cx cy vw mi scale))
-      (let [k (term/read-key)
+      (let [k (next-key)
             pan (* vw 0.2)
             me (mouse-event k)
             rs (resize-scale k)]
