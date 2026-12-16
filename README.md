@@ -69,8 +69,9 @@ time natively and in the browser on the bytecode VM, before the pages were lower
   or `just play mandelbrot --zoom 50 --x -0.745 --y 0.11` (also `maxiter`).
 
 - **[pathtrace](demos/pathtrace)** — a small progressive Monte Carlo path tracer
-  that encodes its own PNG and shows it through the iTerm2 inline-image protocol,
-  in xterm.js or natively in iTerm2. Each pass adds a sample per pixel, so the
+  that draws to a `<canvas>` in the browser. In a terminal it speaks the kitty
+  graphics protocol in Ghostty and kitty (raw RGBA, no PNG encode) and the
+  iTerm2 inline-image protocol elsewhere; `PT_GFX=kitty|iip` forces one. Each pass adds a sample per pixel, so the
   noise visibly settles. Controls: `hjkl` / arrows orbit · `n` next scene ·
   `r` reset · `q` quit; `--scene N` / `?scene=N` picks the starting scene.
   Headless runs render 32 samples/pixel and write `out.png`.

@@ -31,8 +31,12 @@ gates verify the candidate before promotion. With `LETGO_NATIVE`, this writes `b
 `bin/lg` inside that checkout. Run native recipes sequentially: they share the
 runtime cache and generated build outputs.
 
-Mandelbrot needs a sixel terminal for interactive output; pathtrace uses the
-iTerm2 inline-image protocol. Piped/headless runs execute each demo's benchmark.
+Mandelbrot needs a sixel terminal for interactive output. Pathtrace uses the
+kitty graphics protocol in Ghostty and kitty, and the iTerm2 inline-image
+protocol elsewhere (`PT_GFX=kitty|iip` overrides the choice). On 2026-12-15 at
+let-go `9a1416fc`, the native build encoded a kitty frame in 5 ms against
+143 ms for the PNG it sends to iTerm2, with matching pixels (the kitty frame
+uses the canvas path's gamma table, within 1 of the PNG's exact gamma). Piped/headless runs execute each demo's benchmark.
 Microgpt reads its data
 and weights relative to the working directory:
 
