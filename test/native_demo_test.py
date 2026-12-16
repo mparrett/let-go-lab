@@ -61,7 +61,7 @@ def main():
         source = source.partition("(defn -main []")[0] + """
 (defn -main []
   (term/write (build-frame
-    (first (compute-grid home-x home-y home-w home-maxiter)) home-scale)))
+    (first (compute-grid home-x home-y home-w home-maxiter CW CH)) home-scale)))
 (when-not *compiling-aot* (-main))
 """
         frame_script = temporary / "frame.lg"

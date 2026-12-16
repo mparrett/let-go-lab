@@ -50,8 +50,9 @@ time natively and in the browser on the bytecode VM, before the pages were lower
   tap zooms, an edge tap pans), a dim-while-computing cue, live phase timing,
   and a sixel encoder that works from the coarse grid.
 
-  Controls: `+/-` zoom · `hjkl` / arrows pan · `,/.` maxiter · `r` reset ·
-  `q` quit · wheel to zoom. Click/tap to recenter — a central tap zooms in, an
+  Controls: `+/-` zoom · `hjkl` / arrows pan · `,/.` maxiter · `[/]` grid
+  resolution, 80×60 to 640×480 (canvas page and kitty graphics; sixel stays
+  160×120) · `r` reset · `q` quit · wheel to zoom. Click/tap to recenter — a central tap zooms in, an
   edge tap only pans (shift+click zooms out) —
   exact in the browser (taps map straight to the canvas), and native too where
   the terminal's cell size can be measured (under tmux, or a terminal that

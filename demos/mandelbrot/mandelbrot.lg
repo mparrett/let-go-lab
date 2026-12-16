@@ -52,6 +52,15 @@
 ;; img-h (= CH·scale) must stay a multiple of 6 (sixel bands) — true for any
 ;; integer scale since CH=120 is. These used to be the WIDTH/HEIGHT constants;
 ;; they're per-render now so the browser can fit the image to the viewport.
+;; The canvas page and the kitty path compute at a selectable grid size; `]`
+;; and `[` step through these. The sixel path keeps CW×CH: its encoder and the
+;; browser shell's scale handshake are built around it, and its cost is already
+;; set by the pixel scale. Every level is 4:3 like CW×CH, and taps are mapped on
+;; a CW×CH-based grid, so neither the view nor click mapping depends on it.
+(def grid-levels [[80 60] [160 120] [320 240] [640 480]])
+(def grid-level (atom 1))
+(defn grid-dims [] (nth grid-levels @grid-level))
+
 (defn img-w [scale] (* CW scale))
 (defn img-h [scale] (* CH scale))
 
@@ -170,16 +179,16 @@
 ;; total-iters]; the iter sum (threaded, not via an atom, so it doesn't distort
 ;; timing) counts only iterations escape ran, so it stays an honest
 ;; VM-throughput numerator (iters/sec). `left`/`top`/`cstep` describe the current view.
-(defn compute-grid [^double cx ^double cy vw mi]
-  (let [cstep (/ vw (float CW))
+(defn compute-grid [^double cx ^double cy vw mi gw gh]
+  (let [cstep (/ vw (float gw))
         left  (- cx (/ vw 2.0))
-        top   (- cy (/ (* cstep (float CH)) 2.0))]
+        top   (- cy (/ (* cstep (float gh)) 2.0))]
     (loop [j 0 acc [] sum 0]
-      (if (>= j CH)
+      (if (>= j gh)
         [acc sum]
         (let [im (+ top (* (float j) cstep))
               row (loop [i 0 a acc s sum]
-                    (if (>= i CW)
+                    (if (>= i gw)
                       [a s]
                       (let [re (+ left (* (float i) cstep))]
                         (if (interior? re im)
@@ -291,11 +300,11 @@
 ;; which absolute positioning hid but this relative write doesn't.)
 (def CLEAR-EOL (str ESC "[K"))
 ;; The leading space on each line is the COL0 left margin (the \r returns to col 1).
-(defn bottom-status [mi iters compute-ms emit-ms scale]
+(defn bottom-status [mi iters compute-ms emit-ms scale gw gh]
   (term/write (str "\r\n "
                    "compute " compute-ms "ms · emit " emit-ms "ms · iters " iters CLEAR-EOL
                    "\r\n "
-                   "maxiter " mi " · grid " CW "×" CH " ·" scale "x" CLEAR-EOL)))
+                   "maxiter " mi " · grid " gw "×" gh " ·" scale "x" CLEAR-EOL)))
 
 ;; Encode a whole frame to one sixel string WITHOUT writing it — the encode
 ;; path in isolation (used by the headless bench so a profile of compute+encode
@@ -334,7 +343,7 @@
   (term/write "computing…                          ")
   (term/flush)
   (let [t0 (now-ms)
-        gi (compute-grid cx cy vw mi)
+        gi (compute-grid cx cy vw mi CW CH)
         grid (first gi)
         iters (second gi)
         t1 (now-ms)
@@ -363,7 +372,7 @@
     ;; bottom-status FIRST — it writes at the cursor just below the image
     ;; (relative). status SECOND/last, so it still overwrites the "computing…"
     ;; marker on the coords row up top.
-    (bottom-status mi iters (- t1 t0) (- (now-ms) t1) scale)
+    (bottom-status mi iters (- t1 t0) (- (now-ms) t1) scale CW CH)
     (status cx cy vw)
     (rendered-scale-cue scale)
     (term/flush)))
@@ -387,8 +396,8 @@
 
 ;; One RGBA pixel per grid point, coloured through palette-rgb. Shared by the
 ;; canvas page and the kitty-graphics terminal path, so both show the same frame.
-(defn grid->rgba [grid]
-  (let [n (* CW CH)
+(defn grid->rgba [grid n]
+  (let [
         fb (make-array :byte (* 4 n))]
     (loop [i 0]
       (when (< i n)
@@ -402,14 +411,15 @@
 
 (defn render-canvas [cx cy vw mi]
   (js/emit :busy {:on true})                   ; the page dims the old frame meanwhile
-  (let [t0 (now-ms)
-        gi (compute-grid cx cy vw mi)
+  (let [[gw gh] (grid-dims)
+        t0 (now-ms)
+        gi (compute-grid cx cy vw mi gw gh)
         grid (first gi)
         t1 (now-ms)
-        fb (grid->rgba grid)]
-    (surface/present fb CW CH)
+        fb (grid->rgba grid (* gw gh))]
+    (surface/present fb gw gh)
     (js/emit :status {:x (r5 cx) :y (r5 cy) :zoom (int (/ home-w vw)) :vw vw :maxiter mi
-                      :iters (second gi) :w CW :h CH
+                      :iters (second gi) :w gw :h gh
                       :compute (- t1 t0) :present (- (now-ms) t1)})))
 
 ;; Arrow keys arrive as the 3-byte CSI sequence ESC [ A/B/C/D.
@@ -679,7 +689,7 @@
 ;; same; without one, only its rows are given and the terminal keeps the aspect.
 (def KITTY-CHUNK 4096)
 
-(defn kitty-escape [rgba size-keys]
+(defn kitty-escape [rgba gw gh size-keys]
   (let [b64 (base64-encode rgba)
         n (count b64)]
     (loop [i 0 parts []]
@@ -688,7 +698,7 @@
         (let [j (min n (+ i KITTY-CHUNK))
               m (if (< j n) 1 0)
               head (if (zero? i)
-                     (str "a=T,f=32,s=" CW ",v=" CH ",i=1,p=1," size-keys ",C=1,q=2,m=" m)
+                     (str "a=T,f=32,s=" gw ",v=" gh ",i=1,p=1," size-keys ",C=1,q=2,m=" m)
                      (str "m=" m))]
           (recur j (conj parts ESC "_G" head ";" (subs b64 i j) ESC "\\")))))))
 
@@ -725,17 +735,18 @@
   (term/move-cursor COL0 3)
   (term/write "computing…                          ")
   (term/flush)
-  (let [t0 (now-ms)
-        gi (compute-grid cx cy vw mi)
+  (let [[gw gh] (grid-dims)
+        t0 (now-ms)
+        gi (compute-grid cx cy vw mi gw gh)
         t1 (now-ms)
         [size-keys rows] (kitty-size)]
     (term/write (str ESC "[?2026h"))      ; one synchronized frame where supported
     (term/move-cursor COL0 IMG-ROW0)
-    (term/write (kitty-escape (grid->rgba (first gi)) size-keys))
+    (term/write (kitty-escape (grid->rgba (first gi) (* gw gh)) gw gh size-keys))
     ;; C=1 left the cursor at the image's corner; clear and write below it.
     (term/move-cursor COL0 (+ IMG-ROW0 rows -1))
     (term/write (str "\r\n" ESC "[J"))
-    (bottom-status mi (second gi) (- t1 t0) (- (now-ms) t1) home-scale)
+    (bottom-status mi (second gi) (- t1 t0) (- (now-ms) t1) home-scale gw gh)
     (status cx cy vw)
     (term/write (str ESC "[?2026l"))
     (term/flush)))
@@ -764,6 +775,11 @@
           (= k ".") (recur cx cy vw (min mi-max (+ mi mi-step)) scale)   ; more detail, slower
           (= k ",") (recur cx cy vw (max mi-min (- mi mi-step)) scale)   ; less detail, faster
           (= k "r") (recur home-x home-y home-w home-maxiter scale)     ; reset view, keep scale
+          ;; Grid resolution, for the canvas page and the kitty path (see grid-levels).
+          (= k "]") (do (swap! grid-level #(min (dec (count grid-levels)) (inc %)))
+                        (recur cx cy vw mi scale))
+          (= k "[") (do (swap! grid-level #(max 0 (dec %)))
+                        (recur cx cy vw mi scale))
           ;; Wheel zooms (position-independent → works everywhere, both targets).
           (and me (= (:button me) :wheel-up))   (recur cx cy (* vw zoom-factor) mi scale)
           (and me (= (:button me) :wheel-down)) (recur cx cy (/ vw zoom-factor) mi scale)
@@ -818,7 +834,7 @@
   (loop [n 0]
     (when (< n bench-frames)
       (let [t0 (now-ms)
-            gi (compute-grid home-x home-y home-w home-maxiter)
+            gi (compute-grid home-x home-y home-w home-maxiter CW CH)
             t1 (now-ms)
             s  (build-frame (first gi) home-scale)
             t2 (now-ms)

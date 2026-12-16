@@ -7,8 +7,10 @@
   LetGoHost.sendInput: keys as themselves, taps and the wheel as SGR mouse
   strings, which the program already parses.
 
-  Taps are reported on a grid CLICK_RES times finer than the frame (640x480 for
-  the 160x120 grid); the program's canvas-click->center uses the same factor.
+  Taps are reported on a grid CLICK_RES times finer than the base 160x120 grid
+  (640x480), whatever resolution the frame is drawn at: a tap sent before a
+  resolution change renders must still map in the program's units. The
+  program's canvas-click->center uses the same factor.
   Natively the same program still draws sixel in the terminal.
 
   The xterm-assets marker below is required by the build (harness/inline-assets.sh)
@@ -46,6 +48,7 @@
 <script>
   (function () {
     const CLICK_RES = 4;          // matches click-res in mandelbrot.lg
+    const BASE_W = 160, BASE_H = 120;   // CW x CH in mandelbrot.lg; taps map on these
     const CHROME_PX = 170;        // header + footer + buttons, for the fit below
 
     function start(mode) {
@@ -65,7 +68,7 @@
       const foot = document.createElement("div");
       foot.id = "mb-foot";
       foot.innerHTML = '<div id="mb-timing" role="status"></div>'
-        + '<div id="mb-hint">tap the centre to zoom in, an edge to pan · shift-click or − to zoom out · wheel zooms</div>';
+        + '<div id="mb-hint">tap the centre to zoom in, an edge to pan · shift-click or − to zoom out · wheel zooms · [ ] resolution</div>';
       const view = document.createElement("div");
       view.id = "mb-view";
       view.append(canvas);
@@ -98,7 +101,7 @@
       const ZOOM = 0.7, ZONE = 0.2, PAN = 0.2;   // zoom-factor, zoom-zone, pan in mandelbrot.lg
       // The program pans both axes by PAN of the view's WIDTH; as a fraction of
       // its height that is PAN * width / height.
-      const PAN_Y = PAN * 160 / 120;
+      const PAN_Y = PAN * BASE_W / BASE_H;
       const pending = [];
       function predicted() {
         let cx = 0.5, cy = 0.5, w = 1;             // the predicted view, in current-frame fractions
@@ -190,10 +193,10 @@
       view.addEventListener("click", (e) => {
         const r = view.getBoundingClientRect();
         const fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
-        const x = 1 + Math.floor(fx * canvas.width * CLICK_RES);
-        const y = 1 + Math.floor(fy * canvas.height * CLICK_RES);
+        const x = 1 + Math.floor(fx * BASE_W * CLICK_RES);
+        const y = 1 + Math.floor(fy * BASE_H * CLICK_RES);
         send(`\x1b[<${e.shiftKey ? 4 : 0};${x};${y}M`,
-             tapAction((x - 0.5) / (canvas.width * CLICK_RES), (y - 0.5) / (canvas.height * CLICK_RES), e.shiftKey));
+             tapAction((x - 0.5) / (BASE_W * CLICK_RES), (y - 0.5) / (BASE_H * CLICK_RES), e.shiftKey));
       });
       // The wheel zooms (SGR 64 up / 65 down). Each step previews at once; past
       // a few unrendered inputs further steps are dropped, so a slow build
@@ -210,6 +213,8 @@
       for (const [label, key, name] of [["+", "+", "Zoom in"], ["−", "-", "Zoom out"],
                                          ["less detail", ",", "Fewer iterations"],
                                          ["more detail", ".", "More iterations"],
+                                         ["res −", "[", "Lower resolution"],
+                                         ["res +", "]", "Higher resolution"],
                                          ["reset", "r", "Reset the view"]]) {
         const b = document.createElement("button");
         b.type = "button"; b.textContent = label; b.title = name; b.setAttribute("aria-label", name);

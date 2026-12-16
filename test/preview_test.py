@@ -2,9 +2,11 @@
 """The mandelbrot canvas page previews each input before its frame arrives.
 
 For every kind of input the page sends (central tap, edge tap, shift-click,
-wheel, +/- keys, arrow keys, a non-view key) this checks that the view the page
+wheel, +/- keys, arrow keys, a non-view key, resolution up and down) this checks
+that the view the page
 predicts, window.__mbPredicted(), equals the view the program then reports in
-its next frame (window.__mbStatus). It also checks that a frame finishing in
+its next frame (window.__mbStatus), and that the resolution keys change the
+frame's size while a tap at another resolution still maps. It also checks that a frame finishing in
 under 150 ms never dims the canvas (the dim is for slow frames, and a dim on
 every fast frame reads as a pulse), and that the preview transform is cleared
 once every input has rendered.
@@ -36,7 +38,12 @@ ACTIONS = [
     ("right arrow", "key('ArrowRight')"),
     ("up arrow", "key('ArrowUp')"),
     ("more detail", "key('.')"),
+    ("res +", "key(']')"),
+    ("tap at 320x240", "tap(0.3, 0.3, false)"),
+    ("res -", "key('[')"),
 ]
+# The frame size each action should leave, where it changes.
+SIZE_AFTER = {"res +": (320, 240), "res -": (160, 120)}
 
 HELPERS = """
 window.__t = {
@@ -118,6 +125,9 @@ def main():
                    "cy": (s1["y"] - s0["y"]) / vh0 + 0.5,
                    "w": s1["vw"] / vw0}
             bad = [k for k in got if abs(got[k] - pred[k]) > TOL]
+            want = SIZE_AFTER.get(label)
+            if want and (s1["w"], s1["h"]) != want:
+                bad.append(f"size {s1['w']}x{s1['h']}, want {want[0]}x{want[1]}")
             if bad:
                 fails += 1
                 print(f"FAIL {label}: predicted {pred}, program went to {got}")
