@@ -136,7 +136,10 @@
       // Dim, and say "computing…", only when a frame is slow (the VM build);
       // at lowered speeds a dim on every frame reads as a pulse.
       const SLOW_MS = 150;
-      let slowTimer = null;
+      // The first frame renders at startup, before any input, so its status
+      // pops nothing. (The page is wired before the worker starts, so it always
+      // sees that status.)
+      let slowTimer = null, sawStartup = false;
       window.LetGoHost.onEmit((name, d) => {
         if (name === "busy") {
           clearTimeout(slowTimer);
@@ -145,7 +148,7 @@
           }, SLOW_MS);
         } else if (name === "status") {
           clearTimeout(slowTimer); canvas.classList.remove("busy");
-          pending.shift();
+          if (sawStartup) pending.shift(); else sawStartup = true;
           showPreview(false);
           window.__mbStatus = d;      // read by test/viewport_fit_test.py
           window.__mbFrames = (window.__mbFrames || 0) + 1;

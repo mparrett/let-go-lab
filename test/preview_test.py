@@ -67,7 +67,30 @@ def main():
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(URL)
-        page.wait_for_function("window.__mbFrames >= 1 && window.__mbPredicted", timeout=120000)
+        # An input sent before the startup frame must survive that frame's
+        # status: the startup frame renders no input, so it pops nothing.
+        page.wait_for_function("document.getElementById('mb-view') && window.__mbPredicted", timeout=120000)
+        early = page.evaluate("""() => {
+          window.__atStatus = [];
+          const host = window.LetGoHost, emit = host._emit.bind(host);
+          host._emit = (n, d) => {
+            const r = emit(n, d);
+            if (n === 'status') window.__atStatus.push(window.__mbPredicted().w);
+            return r;
+          };
+          const before = window.__mbFrames || 0;
+          window.dispatchEvent(new KeyboardEvent('keydown', {key: '+', bubbles: true, cancelable: true}));
+          return before;
+        }""")
+        page.wait_for_function("window.__mbFrames >= 2", timeout=120000)
+        at = page.evaluate("window.__atStatus")
+        if early:
+            print(f"SKIP early input: the startup frame landed first ({early} frame(s))")
+        elif abs(at[0] - 0.7) > TOL or abs(at[1] - 1) > TOL:
+            fails += 1
+            print(f"FAIL early input: predicted zoom after each frame {at[:2]}, want [0.7, 1]")
+        else:
+            print("PASS early input: still pending after the startup frame, cleared by its own")
         page.evaluate(HELPERS)
         # Time each frame (busy -> status) and each dim, on the page's clock.
         page.evaluate("""() => {
