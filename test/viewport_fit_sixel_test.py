@@ -16,15 +16,13 @@ Reads the coords row via the shell's __lgReadLine test hook. Requires the
 playwright pip package and a chromium install (PLAYWRIGHT_BROWSERS_PATH).
 """
 import re
-from urllib.parse import urlsplit, urlunsplit
 import sys
 
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8250/"
 # Renders are slow (compute + band-streamed emit ≈ 10s under headless/CI load), so
 # everything is poll-based with generous budgets rather than fixed sleeps.
 SETTLE_TIMEOUT = 40000   # a frame to finish (bottom status written) — boot or post-click
-RACE_VIEW = "x=-0.745&y=0.11&zoom=50&maxiter=128"
-RACE_TIMEOUT = 150000    # the resize race converges through ~3 sequential renders
+RACE_TIMEOUT = 2 * SETTLE_TIMEOUT   # the resize race converges through two renders
 
 
 def coords(pg, timeout=SETTLE_TIMEOUT):
@@ -71,27 +69,17 @@ def wait_settled(pg, timeout=SETTLE_TIMEOUT):
     return None
 
 
-def with_query(url, query):
-    """Append query (no leading '?') to url, after any query it already has."""
-    if not query:
-        return url
-    parts = urlsplit(url)
-    joined = f"{parts.query}&{query}" if parts.query else query
-    return urlunsplit(parts._replace(query=joined))
-
-
-def new_page(p, w, h, query=""):
+def new_page(p, w, h):
     """Launch a chromium page at the given viewport with error capture wired and
-    the document loaded (URL plus an optional query string). Returns (page,
-    errs); errs accumulates pageerror + console-error text for the caller to
-    assert on."""
+    the document loaded. Returns (page, errs); errs accumulates pageerror +
+    console-error text for the caller to assert on."""
     # Headless Chromium hides scrollbars by default; draw them so a classic
     # scrollbar over the terminal shows up as a measurable gutter.
     pg = p.chromium.launch(ignore_default_args=["--hide-scrollbars"]).new_context(viewport={"width": w, "height": h}).new_page()
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
     pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
-    pg.goto(with_query(URL, query), wait_until="networkidle", timeout=30000)
+    pg.goto(URL, wait_until="networkidle", timeout=30000)
     return pg, errs
 
 
@@ -175,84 +163,71 @@ def check_viewport(p, tag, w, h, want_scale):
     return not fails
 
 
+def drops(pg):
+    """How many of the shell's S2 sends were refused."""
+    return pg.evaluate("() => window.__lgSends.filter(([s, r]) => s === 'S2' && !r).length")
+
+
 def check_resize_race(p):
     """Regression for the dropped-scale handshake (PR #13 review): a resize whose
     'S<n>' send is dropped (key ring full) must still converge — the program's
     rendered scale must eventually match window.__lgScale.
 
-    Reproduce the drop: start a render, fill the key ring with unrelated keys
-    while it is busy, then resize. The resize's S2 is refused; only the retry
-    path makes it land. The buggy version (ack-on-send) never retries and stays
-    mismatched.
-
-    Ring capacity is a runtime detail, not something to hard-code: it was a
-    single slot through let-go v1.12.x and became an 8-slot SPSC ring in
-    nooga/let-go#595, which is why a lone filler key stopped reproducing the
-    drop. Push filler until the producer actually refuses one and the drop
-    reproduces on either runtime. (The consumer coalesces adjacent identical
-    keys as it drains, but that happens after the ring is already full, so it
-    does not affect filling. It is also why the budget below still holds: the
-    fillers collapse into one read rather than one render apiece.)
+    The page refuses the shell's S sends itself, returning false without
+    delivering, as sendInput does on a full ring. Filling the real ring instead
+    was a race with the program, which could drain a slot between the fill and
+    the resize. The refusals stop once the resize has hit one, and only then
+    does a key start a render: its output is what the shell retries on. The
+    buggy version (ack-on-send) never retries and stays mismatched.
     """
     fails = []
-    # The fill below needs a render still running ~800 ms after '+'. The home view
-    # stopped being that slow once interior? skipped the cardioid, so start in
-    # Seahorse Valley, where nearly every point runs escape: about 1.2x the
-    # iterations the home view cost before that change.
-    pg, errs = new_page(p, 1280, 900, RACE_VIEW)
-    start = wait_settled(pg)   # parked at read-key, ring empty
+    pg, errs = new_page(p, 1280, 900)
+    start = wait_settled(pg)
     if start != 3:
         fails.append(f"race: expected initial rendered scale 3, got {start}")
 
-    # Observe the shell's own sendInput calls without interfering (don't send S2
-    # ourselves — that could deliver it and mask a broken retry).
+    # Never send an S ourselves: that could deliver it and mask a broken retry.
     pg.evaluate("""() => {
       window.__lgSends = [];
+      window.__lgRefuseScale = true;
       const orig = window.LetGoHost.sendInput.bind(window.LetGoHost);
-      window.LetGoHost.sendInput = (s) => { const r = orig(s); window.__lgSends.push([s, r]); return r; };
+      window.LetGoHost.sendInput = (s) => {
+        const r = window.__lgRefuseScale && s.startsWith("S") ? false : orig(s);
+        window.__lgSends.push([s, r]);
+        return r;
+      };
     }""")
 
-    # Start a render (program reads '+' immediately since it's parked), then fill
-    # the key ring with unrelated keys while it's busy — so the upcoming resize
-    # send hits a full ring and is dropped.
-    pg.evaluate("() => window.LetGoHost.sendInput('+')")   # consumed at once → render starts
-    pg.wait_for_timeout(800)                               # ensure it's mid-render, not reading
-    filled = pg.evaluate("""() => {
-      for (let i = 0; i < 64; i++) {
-        if (!window.LetGoHost.sendInput('x')) return i;    // refused → ring is full
-      }
-      return -1;
-    }""")
-    if filled < 0:
-        fails.append("race: key ring never filled in 64 sends; test inconclusive")
-
-    # Resize narrow → shell wants scale 2; its S2 send hits the full ring.
+    # Resize narrow → shell wants scale 2, and its S2 send is refused.
     pg.set_viewport_size({"width": 390, "height": 780})
-    pg.evaluate("() => window.dispatchEvent(new Event('resize'))")
-    pg.wait_for_timeout(400)
+    waited = 0
+    while waited <= SETTLE_TIMEOUT and not drops(pg):
+        pg.wait_for_timeout(100)
+        waited += 100
     want = pg.evaluate("() => window.__lgScale")
+    if not pg.evaluate("() => { window.__lgRefuseScale = false; return window.LetGoHost.sendInput('+'); }"):
+        fails.append("race: the '+' that starts a render was refused")
 
     # Converge: poll until the rendered scale matches what the shell asked for.
-    # This needs ~3 sequential renders (+ , x, then S2→scale 2), hence the budget.
     converged = False
     waited = 0
     while waited <= RACE_TIMEOUT:
         if read_scale(pg) == want:
             converged = True
             break
-        pg.wait_for_timeout(2000)   # poll gently so it doesn't starve the render worker
-        waited += 2000
+        pg.wait_for_timeout(500)
+        waited += 500
 
     final = read_scale(pg)
     sends = pg.evaluate("() => window.__lgSends")
-    drops = sum(1 for s, r in sends if s == "S2" and r is False)   # shell's S2 refused (ring full)
+    dropped = drops(pg)
     if want != 2:
         fails.append(f"race: shell did not request scale 2 (__lgScale={want})")
-    if drops == 0:
-        fails.append(f"race: did not reproduce a dropped S2 send (sends={sends}); test inconclusive")
+    if dropped == 0:
+        fails.append(f"race: the resize sent no S2 to refuse (sends={sends}); test inconclusive")
     if not converged:
         fails.append(f"race: rendered scale {final} never matched __lgScale {want} "
-                     f"within {RACE_TIMEOUT // 1000}s (drops={drops}, sends={sends})")
+                     f"within {RACE_TIMEOUT // 1000}s (drops={dropped}, sends={sends})")
     if errs:
         fails.append(f"race: console/page errors {errs[:4]}")
     pg.context.browser.close()
@@ -260,7 +235,7 @@ def check_resize_race(p):
     for f in fails:
         print("FAIL", f)
     if not fails:
-        print(f"PASS race: {drops} dropped S2 send(s) recovered after {filled} filler keys — "
+        print(f"PASS race: {dropped} dropped S2 send(s) recovered — "
               f"rendered scale converged {start}→{final} == __lgScale {want}")
     return not fails
 
